@@ -1,0 +1,37 @@
+name: MusicCore iOS probe
+on:
+  push:
+    branches: [ios-musiccore-probe]
+    paths:
+      - 'ios-probe/**'
+permissions:
+  contents: read
+concurrency:
+  group: musiccore-ios-probe
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: macos-15
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - name: Build and check MusicCore
+        run: bash ios-probe/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MusicCore-Device
+          path: ios-probe/out/*.ipa
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MusicCore-SDK
+          path: ios-probe/out/*.zip
+          if-no-files-found: error
+          retention-days: 14
