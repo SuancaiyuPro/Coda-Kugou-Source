@@ -28,6 +28,10 @@ def edit(file, a,b):
     assert t.count(a)==1,a
     p.write_text(t.replace(a,b))
 edit('probe','var sources =','var guestSources =')
+edit('probe','ID, Title, Artist, Album string;','ID, Title, Artist, Album, Cover string;')
+edit('probe','album, int64(t.Duration/time.Second)','album, t.CoverURL, int64(t.Duration/time.Second)')
+edit('probe','Search(ctx, keyword, 5)','Search(ctx, keyword, 10)')
+edit('probe','len(res.Songs) == 5','len(res.Songs) == 10')
 edit('media','type resolved struct {','type resolved struct {\n    owner string')
 edit('media','for _,s:=range sources(){','epoch:=SessionVersion(name)\n    for _,s:=range sources(){')
 edit('media','if e==nil{return encode(publish(res))}',"""if e==nil{
