@@ -83,7 +83,7 @@ func Check(input string) (out string) {
     return encode(r)
 }
 
-type song struct { Title, Artist string }
+type song struct { ID, Title, Artist, Album string; Seconds int64 }
 type results struct { Status string; Songs []song }
 
 // Search is opt-in, contacts just the selected provider, and only returns metadata.
@@ -98,15 +98,17 @@ func Search(name, keyword string) (out string) {
         defer cancel()
         tracks, err := s.p.Search(ctx, keyword, 5)
         if ctx.Err() != nil { return encode(results{Status:"timeout"}) }
-        if err != nil { return encode(results{Status:"network"}) }
+        if err != nil { return encode(results{Status:reason(err)}) }
         res := results{Status:"ok", Songs:[]song{}}
         for _, t := range tracks {
-            if strings.TrimSpace(t.Title) == "" { continue }
+            if strings.TrimSpace(t.Title) == "" || strings.TrimSpace(t.ID)=="" { continue }
             var names []string
             for _, a := range t.Artists {
                 if a.Name != "" { names = append(names, a.Name) }
             }
-            res.Songs = append(res.Songs, song{t.Title, strings.Join(names, " / ")})
+            album := ""
+            if t.Album != nil { album = t.Album.Title }
+            res.Songs = append(res.Songs, song{t.ID, t.Title, strings.Join(names, " / "), album, int64(t.Duration/time.Second)})
             if len(res.Songs) == 5 { break }
         }
         return encode(res)
