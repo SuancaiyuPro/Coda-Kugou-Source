@@ -49,10 +49,9 @@ struct Report: Decodable {
     let Checks: [CheckRow]
     var count: Int { Checks.filter { $0.Passed }.count }
 }
-struct Track: Decodable, Identifiable {
+struct Track: Decodable {
     let ID, Title, Artist, Album: String
     let Seconds: Int64
-    var id: String { ID }
     var time: String { Seconds>0 ? String(format:"%d:%02d",Int(Seconds/60), Int(Seconds%60)) : "—" }
 }
 struct Selection: Identifiable {
