@@ -136,7 +136,7 @@ struct DownloadState {
                 try? Storage.fm.removeItem(at:tmp)
                 active=false
             }
-            func finish(_ state:String){
+            @MainActor func finish(_ state:String){
                 transfer?.state=state
                 let size=(transfer?.current ?? 0)>0 ? bytesText(transfer?.current ?? 0) : ""
                 let text=state=="ok" ? "已保存 \(size)" : explain(state)
