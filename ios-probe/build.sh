@@ -24,7 +24,7 @@ gofmt -w mcprobe/*.go
 echo "Building the pinned Go tools and six real platform packages"
 go get -tool "golang.org/x/mobile/cmd/gobind@$MOBILE" "golang.org/x/mobile/cmd/gomobile@$MOBILE"
 go install golang.org/x/mobile/cmd/{gomobile,gobind}
-go test -v -count=1 ./mcprobe
+go test -mod=mod -v -count=1 ./mcprobe
 go list -deps ./mcprobe > "$TMP/compiled.txt"
 grep 'MusicBot-Go/plugins/' "$TMP/compiled.txt"
 echo "Building Apple frameworks"
@@ -35,7 +35,7 @@ plutil -p "$XC/Info.plist"
 device="$XC/ios-arm64"
 sim="$XC/ios-arm64-simulator"
 for dir in "$device" "$sim"; do
-    lipo -verify_arch arm64 "$dir/MusicCore.framework/MusicCore"
+    lipo "$dir/MusicCore.framework/MusicCore" -verify_arch arm64
     grep -E 'Probe(Check|Search)' "$dir"/MusicCore.framework/Headers/*.h
 done
 cp "$P/Probe.swift" .
