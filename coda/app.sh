@@ -42,4 +42,4 @@ echo 'Verified statically linked MusicCore'
 zip -qry "$ROOT/dist/Coda-MusicCore-0.3.0-unsigned.ipa" Payload
 unzip -tq "$ROOT/dist/Coda-MusicCore-0.3.0-unsigned.ipa"
 cd "$ROOT"
-if test -f coda/package.sh; then bash coda/package.sh;fi
+if test -f coda/package.sh && test -d "$ROOT/source/.git"; then bash coda/package.sh;fi

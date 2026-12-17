@@ -94,4 +94,58 @@ edit('Features/Pages/OnboardingView.swift','登录音乐平台账号，集中管
 
 if (here/'downloads.py').exists():
     exec((here/'downloads.py').read_text(), globals())
+
+
+# Keep plugin home feeds intact. Avoid a perpetual row of empty placeholders
+# when only the six search providers are present.
+home='Features/Home/AggregateHomeView.swift'
+edit(home,'                    if mode.browsingProviders.isEmpty {','''                    if onlyLocalAudio {
+                        #if os(iOS)
+                        MCHome().pageSection(kind: "mc-home", estimatedHeight: 560)
+                        #endif
+                    } else if mode.browsingProviders.isEmpty {''')
+edit(home,'    private var emptyPage: some View {','''    private var onlyLocalAudio: Bool {
+        #if os(iOS)
+        return mode.order.contains { MCSite.site($0) != nil } && mode.browsingProviders.allSatisfy { MCSite.site($0) != nil }
+        #else
+        return false
+        #endif
+    }
+
+    private var emptyPage: some View {''')
+search='Features/Pages/SearchView.swift'
+edit(search, '                    ExploreShelves()', '''                    #if os(iOS)
+                    if !mode.order.isEmpty && mode.order.allSatisfy({ MCSite.site($0) != nil }) {
+                        MCHome(showSearch: false)
+                    } else {
+                        ExploreShelves()
+                    }
+                    #else
+                    ExploreShelves()
+                    #endif''')
+edit(search,'    private var scopePicker: some View {\n        Picker("", selection: $session.scope) {','''    @ViewBuilder private var scopePicker: some View {
+        if mode.searchProviders.count > 4 {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    scopeButton(.all)
+                    ForEach(mode.searchProviders) { item in scopeButton(.platform(item)) }
+                }.padding(.horizontal, Theme.Layout.contentInset)
+            }
+        } else { compactPicker }
+    }
+
+    private func scopeButton(_ target: SearchSession.Scope) -> some View {
+        let chosen = session.scope == target
+        return Button { session.scope = target } label: {
+            Text(target.title).font(.subheadline.weight(.medium))
+                .foregroundStyle(chosen ? Color.white : Color.primary)
+                .padding(.horizontal, 14).padding(.vertical, 9)
+                .background(chosen ? Theme.accent : Color.primary.opacity(0.07), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+
+    private var compactPicker: some View {
+        Picker("", selection: $session.scope) {''')
 print('Applied Coda MusicCore iOS overlay.')
