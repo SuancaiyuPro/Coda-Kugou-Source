@@ -317,3 +317,46 @@ replace(remote, '''            self.url = url
 
 exec(compile((overlay / "downloads.py").read_text(), "downloads.py", "exec"))
 print("Applied MusicCore inside the existing Coda custom source flow.")
+
+# A Kuwo FLAC offer carries a download ticket rather than a playable address.
+# Keep it out of every playback path, including an older saved source pin.
+replace(audio, "    let id = AudioSourceID.custom", """    let id = AudioSourceID.custom
+    var allowsDownloadOnly = false""")
+replace(audio, "await Self.answer(state, round: round, query: query)", 
+        "await Self.answer(state, round: round, query: query, allowsDownloadOnly: allowsDownloadOnly)")
+replace(audio, "query: AudioSourceQuery) async -> QualityRace.Answer<AudioSourceStream> {",
+        "query: AudioSourceQuery, allowsDownloadOnly: Bool) async -> QualityRace.Answer<AudioSourceStream> {")
+replace(audio, "            case .found(let result)?:\n                if result.stream.quality",
+        """            case .found(let result)?:
+                if !allowsDownloadOnly && result.stream.url.scheme == "musiccore-download" { continue }
+                if result.stream.quality""")
+replace(audio, "                // The server did not answer the check: a lower tier may.",
+        """                if !allowsDownloadOnly && result.url.scheme == "musiccore-download" { continue }
+                // The server did not answer the check: a lower tier may.""")
+replace("Core/Storage/CustomSourceDownload.swift", "        let custom = CustomAudioSource()",
+        "        let custom = CustomAudioSource(allowsDownloadOnly: true)")
+replace(picker, "    private let firstFoundOnly: Bool", """    private let firstFoundOnly: Bool
+    private let allowsDownloadOnly: Bool""")
+replace(picker, "firstFoundOnly: Bool = true) {",
+        "firstFoundOnly: Bool = true, allowsDownloadOnly: Bool = true) {")
+replace(picker, "        self.firstFoundOnly = firstFoundOnly",
+        """        self.firstFoundOnly = firstFoundOnly
+        self.allowsDownloadOnly = allowsDownloadOnly""")
+replace(picker, "                            row.result = DownloadCandidateResult(outcome, token: token)",
+        """                            if !allowsDownloadOnly, case .found(let file) = outcome,
+                               file.stream.url.scheme == "musiccore-download" {
+                                row.result = .failed(String(localized: "仅可下载，下载后可离线播放"))
+                            } else {
+                                row.result = DownloadCandidateResult(outcome, token: token)
+                            }""")
+replace(picker, "            return found.reached ? .found : .failed",
+        """            if !allowsDownloadOnly && found.stream.url.scheme == "musiccore-download" { return .failed }
+            return found.reached ? .found : .failed""")
+replace(picker, "        stream.pin = pin\n        await CustomSourceResults.shared.choose(query, pin)",
+        """        guard stream.url.scheme != "musiccore-download" else {
+            throw AudioSourceMiss.noStream(String(localized: "仅可下载，下载后可离线播放"))
+        }
+        stream.pin = pin
+        await CustomSourceResults.shared.choose(query, pin)""")
+replace("Features/Player/PlaybackSourcePicker.swift", "DownloadSourceSearch(track: track)",
+        "DownloadSourceSearch(track: track, allowsDownloadOnly: false)")

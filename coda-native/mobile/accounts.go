@@ -181,11 +181,17 @@ func LoginClose(handle string) {
 
 // Only a validated, unexpired HTTPS media URL may reach Coda's native player.
 // Requests needing credentials or a custom transfer are not forwarded as-is.
+func OfferAvailable(key string) bool {
+    cache.Lock()
+    defer cache.Unlock()
+    r:=cache.items[key]
+    return r!=nil && r.expires.After(time.Now())
+}
 func Stream(key string)string{
     cache.Lock()
     defer cache.Unlock()
     r:=cache.items[key]
-    if r==nil||!r.expires.After(time.Now()){return ""}
+    if r==nil||r.DownloadOnly||!r.expires.After(time.Now()){return ""}
     u,e:=webURL(r.link)
     if e!=nil{return ""}
     return u.String()
@@ -197,7 +203,7 @@ func StreamHeaders(address string) string {
     cache.Lock()
     defer cache.Unlock()
     for _, r := range cache.items {
-        if !r.expires.After(time.Now()) { continue }
+        if r.DownloadOnly || !r.expires.After(time.Now()) { continue }
         u, err := webURL(r.link)
         if err != nil || u.String() != address { continue }
         headers := make(map[string]string)

@@ -91,6 +91,9 @@ func (s *output) Write(p []byte)(int,error){
 }
 
 func save(ctx context.Context,r *resolved,path string,j *job) error {
+    if r.DownloadOnly {
+        return saveKuwoFLAC(ctx,r,path,j)
+    }
     file,e:=os.OpenFile(path,os.O_CREATE|os.O_EXCL|os.O_WRONLY,0600)
     if e!=nil {return issue("storage")}
     keep:=false
@@ -128,5 +131,33 @@ func save(ctx context.Context,r *resolved,path string,j *job) error {
     if s:=strings.TrimSpace(r.info.MD5);len(s)==32 && !strings.EqualFold(s,hex.EncodeToString(checksum.Sum(nil))) {return issue("checksum")}
     if file.Close()!=nil {return issue("storage")}
     keep=true
+    return nil
+}
+
+func saveKuwoFLAC(ctx context.Context, r *resolved, path string, j *job) error {
+    if r.info.Downloader==nil || r.Size<42 || r.Size>limitSize {return issue("input")}
+    directory,err:=os.MkdirTemp(filepath.Dir(path),".kuwo-")
+    if err!=nil{return issue("storage")}
+    defer os.RemoveAll(directory)
+    temporary:=filepath.Join(directory,"audio.flac")
+    info:=r.info
+    written,err:=info.Downloader(ctx,&info,temporary,func(n,_ int64){
+        j.done.Store(min(max(n,0),r.Size))
+    })
+    if err!=nil{return err}
+    if err=ctx.Err();err!=nil{return err}
+    file,err:=os.Open(temporary)
+    if err!=nil{return issue("storage")}
+    status,statErr:=file.Stat()
+    header:=make([]byte,r.prefixBytes)
+    _,readErr:=io.ReadFull(file,header)
+    file.Close()
+    if statErr!=nil || readErr!=nil || !status.Mode().IsRegular() || status.Size()!=r.Size || written!=r.Size {
+        return issue("size")
+    }
+    if hashHead(header)!=r.Prefix {return issue("changed")}
+    if err=ctx.Err();err!=nil{return err}
+    if err=os.Link(temporary,path);err!=nil{return issue("storage")}
+    j.done.Store(r.Size)
     return nil
 }

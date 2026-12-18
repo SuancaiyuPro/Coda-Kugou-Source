@@ -51,6 +51,7 @@ type offer struct {
     Status, Ticket, Prefix, Format, Quality string
     Size, Seconds int64
     Rate, Bits, Kbps int
+    DownloadOnly bool
 }
 type resolved struct {
     offer
@@ -208,6 +209,27 @@ func checkLink(ctx context.Context,info platform.DownloadInfo,raw string,duratio
     return &resolved{offer:o,info:info,link:raw,expires:exp,prefixBytes:len(header)},nil
 }
 
+// The Kuwo adapter returns the validated output length. The CDN response
+// can have trailing bytes that its dedicated FLAC downloader removes.
+func checkKuwoFLAC(ctx context.Context, info platform.DownloadInfo, raw string, seconds int64) (*resolved,error) {
+    if raw!=info.URL || info.Size<42 || info.Size>limitSize {return nil,issue("size")}
+    if info.ExpiresAt!=nil && !info.ExpiresAt.After(time.Now()) {return nil,issue("expired")}
+    resp,err:=request(ctx,info,raw,0,41)
+    if err!=nil{return nil,err}
+    defer resp.Body.Close()
+    size,_,err:=bounds(resp,0,41)
+    if err!=nil{return nil,err}
+    if size<info.Size || size>limitSize {return nil,issue("size")}
+    head:=make([]byte,42)
+    if _,err=io.ReadFull(resp.Body,head);err!=nil{return nil,issue("size")}
+    o,err:=describe(head,info.Size,seconds,info)
+    if err!=nil || o.Format!="flac" || o.Bits==0 || o.Rate==0 {return nil,issue("format")}
+    o.DownloadOnly=true
+    exp:=time.Now().Add(10*time.Minute)
+    if info.ExpiresAt!=nil && info.ExpiresAt.Before(exp) {exp=*info.ExpiresAt}
+    return &resolved{offer:o,info:info,link:raw,expires:exp,prefixBytes:len(head)},nil
+}
+
 // Inspect requests one quality and reports only the actual reachable offer.
 func Inspect(name,id,level string,seconds int64)(out string){
     defer func(){ if recover()!=nil{out=encode(offer{Status:"adapter"})} }()
@@ -227,14 +249,21 @@ func Inspect(name,id,level string,seconds int64)(out string){
         info,e:=s.p.GetDownloadInfo(ctx,id,q)
         if e!=nil {return fail(reason(e))}
         if info==nil || info.URL=="" {return fail("unavailable")}
-        if info.Downloader!=nil {return fail("protected")}
+
         seen:=map[string]bool{}
         var why="link"
         for _,raw:=range append([]string{info.URL},info.CandidateURLs...){
             if seen[raw] || raw=="" {continue}
             if len(seen)>=3 {break}
             seen[raw]=true
-            res,e:=checkLink(ctx,*info,raw,seconds)
+            var res *resolved
+            var e error
+            if info.Downloader != nil {
+                if name != "kuwo" || !strings.EqualFold(info.Format, "flac") { return fail("protected") }
+                res,e=checkKuwoFLAC(ctx,*info,raw,seconds)
+            } else {
+                res,e=checkLink(ctx,*info,raw,seconds)
+            }
             if e==nil{return encode(publish(res))}
             why=reason(e)
             if ctx.Err()!=nil || why=="http429" {break}

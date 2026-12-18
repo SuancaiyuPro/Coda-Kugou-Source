@@ -97,6 +97,7 @@ struct MusicCoreOffer: Decodable, Equatable, Sendable {
     let Status, Ticket, Prefix, Format, Quality: String
     let Size, Seconds: Int64
     let Kbps: Int
+    let DownloadOnly: Bool
     var quality: AudioQuality {
         switch Quality {
         case "hires": return .hires
@@ -131,7 +132,7 @@ enum MusicCoreSource {
     }
 
     static func isFresh(_ offer: MusicCoreOffer) -> Bool {
-        !ProbeStream(offer.Ticket).isEmpty
+        ProbeOfferAvailable(offer.Ticket)
     }
 
     static func enabledSites() -> Set<MusicCoreSite> {
@@ -174,7 +175,12 @@ enum MusicCoreSource {
         try Task.checkCancellation()
         guard try await MusicCoreAccounts.shared.requestVersion(site) == epoch else { throw CancellationError() }
         guard offer.Status == "ok" else { throw MusicCoreError(status: offer.Status) }
-        guard let url = URL(string: ProbeStream(offer.Ticket)), url.scheme == "https", url.host != nil else {
+        let url: URL
+        if offer.DownloadOnly, let ticketURL = URL(string: "musiccore-download://\(offer.Ticket)") {
+            url = ticketURL
+        } else if let mediaURL = URL(string: ProbeStream(offer.Ticket)), mediaURL.scheme == "https", mediaURL.host != nil {
+            url = mediaURL
+        } else {
             throw MusicCoreError(status: "expired")
         }
         let bitrate = offer.Kbps > 0 ? offer.Kbps * 1000 : nil
