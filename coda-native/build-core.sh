@@ -21,71 +21,34 @@ cp -R "$ROOT/coda-native/mobile" ./mcprobe
 cp "$ROOT"/coda-native/kugou/*.go ./plugins/kugou/
 python3 - <<'PY'
 from pathlib import Path
-# A mobile QR attempt has its own disposable client. Carry server cookies
-# through the challenge only, and tolerate short iOS network interruptions.
-qr=Path("plugins/netease/login_qr.go")
-src=qr.read_text()
-def replaceQR(old,new):
-    global src
-    assert src.count(old)==1,old
-    src=src.replace(old,new)
-replaceQR('"net/http"', '"net/http"\n "net/http/cookiejar"\n "errors"\n "net"')
-replaceQR('unikey, err := n.client.CreateQRCodeKey(ctx)', '''jar, err := cookiejar.New(nil)
-    if err != nil { return nil,err }
-    n.client.baseData.Client.Jar = jar
-    unikey, err := n.client.CreateQRCodeKey(ctx)''')
-replaceQR('func (n *NeteasePlatform) StartQRLogin', '''type qrUserAgentKey struct{}
-func (n *NeteasePlatform) StartQRLogin''')
-replaceQR('unikey, err := n.client.CreateQRCodeKey(ctx)', '''ua := chooseUserAgent()
-    unikey, err := n.client.CreateQRCodeKey(context.WithValue(ctx, qrUserAgentKey{}, ua))''')
-replaceQR('pollCtx, cancel := context.WithCancel(ctx)','pollCtx, cancel := context.WithCancel(context.WithValue(ctx, qrUserAgentKey{}, ua))')
-replaceQR('req.Header.Set("User-Agent", chooseUserAgent())','''ua,_ := ctx.Value(qrUserAgentKey{}).(string)
-    if ua=="" { ua=chooseUserAgent() }
-    req.Header.Set("User-Agent", ua)''')
-replaceQR('return &neteaseQRCheckResult{Response: &resp, Cookies: cookies}, nil','''if resp.Code==200 || resp.Code==0 {
-        var envelope struct { Data neteaseQRCheckResponse `json:"data"` }
-        if json.Unmarshal(body,&envelope)==nil && envelope.Data.Code!=0 {
-            if envelope.Data.Cookie=="" { envelope.Data.Cookie=resp.Cookie }
-            resp=envelope.Data
+# Leave playback on the pinned adapter. Only an explicit download can ask
+# for exhigh. Retry higher once on an empty successful response.
+ne=Path("plugins/netease/platform.go")
+src=ne.read_text()
+signature="func (n *NeteasePlatform) GetDownloadInfo(ctx context.Context, trackID string, quality platform.Quality) (*platform.DownloadInfo, error) {"
+assert src.count(signature)==1
+src=src.replace(signature,signature+"""
+    return n.codaResolve(ctx,trackID,quality,false)
+}
+
+func (n *NeteasePlatform) GetCodaDownloadInfo(ctx context.Context, trackID string, quality platform.Quality) (*platform.DownloadInfo, error) {
+    return n.codaResolve(ctx,trackID,quality,true)
+}
+
+func (n *NeteasePlatform) codaResolve(ctx context.Context, trackID string, quality platform.Quality, download bool) (*platform.DownloadInfo, error) {""")
+call="songURL, err := n.client.GetSongURL(ctx, musicID, qualityLevel)"
+assert src.count(call)==1
+src=src.replace(call,'''if download && quality==platform.QualityHigh { qualityLevel="exhigh" }
+    songURL, err := n.client.GetSongURL(ctx, musicID, qualityLevel)
+    if err==nil && download && quality==platform.QualityHigh && ctx.Err()==nil && songURL!=nil && songURL.Code==200 {
+        empty:=len(songURL.Data)==0
+        if !empty {
+            first:=songURL.Data[0]
+            empty=first.Url=="" && first.FreeTrialInfo==nil && (first.Code==0 || first.Code==200)
         }
-    }
-    return &neteaseQRCheckResult{Response: &resp, Cookies: cookies}, nil''')
-replaceQR('skipInitialPending := true','skipInitialPending := true\n failures,unknown := 0,0')
-replaceQR('onUpdate(platform.QRLoginUpdate{}, err)', '''var transient net.Error
-                if failures < 3 && (errors.As(err,&transient) || errors.Is(err,io.ErrUnexpectedEOF) || errors.Is(err,io.EOF)) {
-                    failures++
-                    select {
-                    case <-pollCtx.Done(): return
-                    case <-time.After(time.Duration(failures)*time.Second): continue
-                    }
-                }
-                onUpdate(platform.QRLoginUpdate{}, err)''')
-replaceQR('resp := result.Response','''failures = 0
-            resp := result.Response
-            if resp.Code < 800 || resp.Code > 803 {
-                unknown++
-                stop := unknown >= 5
-                switch resp.Code {
-                case 401,403,429,-460,-462: stop=true
-                }
-                onUpdate(platform.QRLoginUpdate{State:"qrCheck",Message:fmt.Sprint(resp.Code),Final:stop},nil)
-                if stop { return }
-                select {
-                case <-pollCtx.Done(): return
-                case <-time.After(time.Duration(unknown+1)*time.Second): continue
-                }
-            }
-            if unknown>0 {
-                unknown=0
-                skipInitialPending=false
-                lastState=""
-            }''')
-replaceQR('return body, resp.Cookies(), nil','''cookies := resp.Cookies()
-    if client.Jar != nil && strings.Contains(req.URL.Path, "/qrcode/client/login") {
-        for _, c := range client.Jar.Cookies(req.URL) { if c.Name=="MUSIC_U" && !strings.Contains(string(body),"MUSIC_U=") { cookies = append(cookies,c) } }
-    }
-    return body, cookies, nil''')
-qr.write_text(src)
+        if empty {songURL,err=n.client.GetSongURL(ctx,musicID,"higher")}
+    }''')
+ne.write_text(src)
 # An explicit Hi-Res request should try hi_res ahead of ordinary lossless.
 soda=Path("plugins/soda/platform.go")
 source=soda.read_text()
@@ -114,7 +77,7 @@ edit('media','if e==nil{return encode(publish(res))}',"""if e==nil{
         }""")
 PY
 python3 "$ROOT/coda-native/soda_mobile.py"
-gofmt -w plugins/netease/login_qr.go plugins/soda/client.go mcprobe/*.go plugins/kugou/coda_source.go
+gofmt -w plugins/netease/platform.go plugins/soda/client.go mcprobe/*.go plugins/kugou/coda_source.go
 go get -tool "golang.org/x/mobile/cmd/gobind@$MOBILE" "golang.org/x/mobile/cmd/gomobile@$MOBILE"
 go install golang.org/x/mobile/cmd/{gomobile,gobind}
 PROBE_LIVE=0 go test -mod=mod -v -count=1 ./mcprobe | tee "$ROOT/dist/GoTests.txt"

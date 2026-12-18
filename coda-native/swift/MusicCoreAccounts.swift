@@ -25,7 +25,7 @@ final class MusicCoreAccounts: ObservableObject {
     }
 
     private func restore(_ site: MusicCoreSite) {
-        guard site.supportsQR || site == .soda, !restored.contains(site) else { return }
+        guard site.supportsLogin, !restored.contains(site) else { return }
         var query = key(site)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -154,7 +154,7 @@ final class MusicCoreAccounts: ObservableObject {
     func status(_ site: MusicCoreSite) -> String {
         if failed.contains(site) { return "请重新扫码" }
         if saved.contains(site) { return "已保存登录" }
-        return (site.supportsQR || site == .soda) ? "未登录" : "游客模式"
+        return (site.supportsLogin) ? "未登录" : "游客模式"
     }
 }
 
@@ -192,16 +192,6 @@ final class MusicCoreQRLogin: ObservableObject {
                 try Task.checkCancellation()
                 try MusicCoreAccounts.shared.save(site, handle: code.Handle)
                 return
-            case "noSession": throw MusicCoreError("网易云已确认扫码，但未返回有效登录凭据，请重新扫码")
-            case let state where state.hasPrefix("qrRetry:"):
-                status = "网易云状态码 \(state.dropFirst(8))，正在重试，请保留二维码"
-            case "qrStopped:-462":
-                throw MusicCoreError("网易云提示网络环境存在风险（-462），已停止查询。可返回选择「插件登录」，按平台提示完成验证。")
-            case "qrStopped:429":
-                throw MusicCoreError("网易云请求过于频繁（429），请稍后再试")
-            case let state where state.hasPrefix("qrStopped:"):
-                throw MusicCoreError("网易云扫码状态查询失败（状态码 \(state.dropFirst(10))）")
-            case "network" where site == .netease, "timeout" where site == .netease: throw MusicCoreError("网易云登录查询中断，请检查网络后刷新二维码")
             case "expired", "timeout": throw MusicCoreError("二维码已过期，请刷新")
             default: throw MusicCoreError("平台未完成登录，请刷新二维码")
             }
@@ -242,6 +232,13 @@ final class MusicCoreSettingsSession: ObservableObject {
             pluginSession.end()
             throw MusicCoreError("当前插件没有提供登录方式，请更新插件")
         }
+        if site == .netease {
+            guard page.methods.contains(.web) else {
+                pluginSession.end()
+                throw MusicCoreError("当前网易云插件不支持网页登录，请更新插件")
+            }
+            page.method = .web
+        }
         pluginSession.musicCoreSave = { actual, confirmed in
             guard actual == provider else { throw CancellationError() }
             if site == .netease {
@@ -260,6 +257,7 @@ final class MusicCoreSettingsSession: ObservableObject {
 
     func begin(_ site: MusicCoreSite) {
         stop()
+        guard site.supportsQR else { return }
         let attempt = MusicCoreQRLogin(site)
         login = attempt
         running = true
@@ -304,7 +302,7 @@ struct MusicCoreSettings: View {
             Group {
                 if let page = session.pluginLogin {
                     ScrollView {
-                        PlatformLoginSheet(addsAccount: false, session: session.pluginSession, login: page)
+                        PlatformLoginSheet(addsAccount: false, session: session.pluginSession, login: page, webOnly: session.pluginSession.selection == .netease)
                             .padding(.vertical)
                     }
                     .onReceive(session.pluginSession.$isFinished) { finished in
@@ -321,7 +319,7 @@ struct MusicCoreSettings: View {
                         Section {
                             ForEach(MusicCoreSite.allCases) { site in platform(site) }
                         } footer: {
-                            Text("平台开关只用于 MusicCore 匹配音频。汽水登录和网易云的「插件登录」由已安装的对应插件提供，不会切换 Coda 主账号。MusicCore 登录凭证仅保存在本机钥匙串。")
+                            Text("平台开关只用于 MusicCore 匹配音频。汽水登录和网易云网页登录由已安装的对应插件提供，不会切换 Coda 主账号。MusicCore 登录凭证仅保存在本机钥匙串。")
                         }
                     }
                 }
@@ -353,17 +351,17 @@ struct MusicCoreSettings: View {
                     Text(accounts.status(site)).font(.caption).foregroundStyle(.secondary)
                 }
             }
-            if site.supportsQR || site == .soda {
+            if site.supportsLogin {
                 HStack(spacing: 16) {
                     if site == .soda {
                         Button(accounts.saved.contains(site) ? "重新登录" : "登录汽水音乐") {
                             do { try session.beginPlugin(site) } catch { self.error = error.localizedDescription }
                         }
-                    } else {
+                    } else if site.supportsQR {
                         Button(accounts.saved.contains(site) ? "重新扫码" : "扫码登录") { session.begin(site) }
                     }
                     if site == .netease {
-                        Button("插件登录") {
+                        Button(accounts.saved.contains(site) ? "重新网页登录" : "网页登录") {
                             do { try session.beginPlugin(site) } catch { self.error = error.localizedDescription }
                         }
                     }

@@ -34,7 +34,8 @@ enum MusicCoreSite: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    var supportsQR: Bool { self == .kugou || self == .netease || self == .bilibili }
+    var supportsQR: Bool { self == .kugou || self == .bilibili }
+    var supportsLogin: Bool { supportsQR || self == .netease || self == .soda }
     var loginApp: String { self == .kugou ? "酷狗概念版" : name }
 
     var tokens: [String] {
@@ -192,7 +193,12 @@ enum MusicCoreSource {
         let songID = try await MusicCoreSongMatches.shared.match(site, query: query, version: epoch, download: forDownload)
         let duration = Int64(query.durationMS / 1000)
         let tier = tier(pin.token)
-        var offer: MusicCoreOffer = try await read { ProbeInspect(site.rawValue, songID, tier, duration) }
+        var offer: MusicCoreOffer = try await read {
+            if forDownload && site == .netease && tier == "high" {
+                return ProbeInspectDownload(site.rawValue, songID, tier, duration)
+            }
+            return ProbeInspect(site.rawValue, songID, tier, duration)
+        }
         if forDownload, site == .soda, offer.Status == "preview" {
             offer = try await MusicCoreSoda.resolve(id: songID, tier: tier, duration: Int64(query.durationMS), version: epoch)
         }

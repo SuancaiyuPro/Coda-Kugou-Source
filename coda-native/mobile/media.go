@@ -18,6 +18,7 @@ import (
     "time"
 
     "github.com/liuran001/MusicBot-Go/bot/platform"
+    "github.com/liuran001/MusicBot-Go/plugins/netease"
 )
 
 const sampleSize int64 = 32 * 1024
@@ -243,7 +244,15 @@ func checkKuwoFLAC(ctx context.Context, info platform.DownloadInfo, raw string, 
 }
 
 // Inspect requests one quality and reports only the actual reachable offer.
-func Inspect(name,id,level string,seconds int64)(out string){
+func Inspect(name,id,level string,seconds int64) string {
+    return inspect(name,id,level,seconds,false)
+}
+
+func InspectDownload(name,id,level string,seconds int64) string {
+    return inspect(name,id,level,seconds,true)
+}
+
+func inspect(name,id,level string,seconds int64,download bool)(out string){
     defer func(){ if recover()!=nil{out=encode(offer{Status:"adapter"})} }()
     fail:=func(e string) string{return encode(offer{Status:e})}
     q,err:=platform.ParseQuality(level)
@@ -258,7 +267,11 @@ func Inspect(name,id,level string,seconds int64)(out string){
             if t!=nil{seconds=int64(t.Duration/time.Second)}
         }
         if seconds<=0 || seconds>24*3600{return fail("duration")}
-        info,e:=s.p.GetDownloadInfo(ctx,id,q)
+        resolve:=s.p.GetDownloadInfo
+        if n,ok:=s.p.(*netease.NeteasePlatform); ok && download && q==platform.QualityHigh {
+            resolve=n.GetCodaDownloadInfo
+        }
+        info,e:=resolve(ctx,id,q)
         if e!=nil {
             if name=="soda" && reason(e)=="network" {
                 if strings.Contains(e.Error(),"play infos") {return fail("sodaPlayer")}

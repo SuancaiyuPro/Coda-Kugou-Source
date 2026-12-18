@@ -363,6 +363,9 @@ replace("Features/Player/PlaybackSourcePicker.swift", "DownloadSourceSearch(trac
 
 # Use Coda's existing sign-in controls, with a separate destination only
 # for the session created from MusicCore settings.
+sheetFile = "Features/Pages/PlatformLoginSheet.swift"
+replace(sheetFile, "    if login.methods.count > 1 {", "    if !webOnly && login.methods.count > 1 {")
+replace(sheetFile, "    let addsAccount: Bool\n    @ObservedObject var session: PlatformLoginSession\n    @ObservedObject var login: PlatformQRLogin\n\n    var body:", "    let addsAccount: Bool\n    @ObservedObject var session: PlatformLoginSession\n    @ObservedObject var login: PlatformQRLogin\n    var webOnly = false\n\n    var body:")
 loginFile = "Features/Shared/PlatformLoginSession.swift"
 replace(loginFile, "    private var attempt: Attempt?", """    #if os(iOS)
     var musicCoreSave: ((MusicProvider, PlatformQRLogin.Confirmed) throws -> Void)?
