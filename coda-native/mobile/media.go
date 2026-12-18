@@ -194,6 +194,23 @@ func checkLink(ctx context.Context,info platform.DownloadInfo,raw string,duratio
     return inspectMedia(ctx,info,raw,duration,false)
 }
 
+// Allocate the bounded prefix once. For chunked bodies only, a clean
+// end of stream before the probe limit is a valid short sample.
+func probePrefix(body io.Reader,count,limit int64)([]byte,error){
+    if limit<1 || limit>512*1024 {return nil,issue("size")}
+    if count>=0 {limit=min(limit,count)}
+    buf:=make([]byte,limit)
+    n:=0
+    for n<len(buf) {
+        part,err:=body.Read(buf[n:])
+        n+=part
+        if err==io.EOF && (count<0 || n==len(buf)) {break}
+        if err!=nil || part==0 {return nil,issue("size")}
+    }
+    if n==0 {return nil,issue("size")}
+    return buf[:n],nil
+}
+
 func inspectMedia(ctx context.Context,info platform.DownloadInfo,raw string,duration int64,soda bool)(*resolved,error){
     end:=sampleSize-1
     if soda {end=512*1024-1}
@@ -208,8 +225,8 @@ func inspectMedia(ctx context.Context,info platform.DownloadInfo,raw string,dura
     if size<1 { size=info.Size }
     if size<0 {size=0}
     if size>0 && duration>40 && size*8/duration<18000 {return nil,issue("preview")}
-    header,err:=io.ReadAll(io.LimitReader(resp.Body,end+1))
-    if err!=nil || (count>=0 && int64(len(header))!=min(count,end+1)) {return nil,issue("size")}
+    header,err:=probePrefix(resp.Body,count,end+1)
+    if err!=nil {return nil,err}
     if soda {
         meta,err:=sodaMetadata(ctx,header,size,info,raw)
         if err!=nil {return nil,err}

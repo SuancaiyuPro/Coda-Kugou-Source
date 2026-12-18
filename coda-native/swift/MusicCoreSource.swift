@@ -178,13 +178,20 @@ enum MusicCoreSource {
         }
     }
 
+    private static let requests = MusicCoreProbePool<MusicCoreRequestKey, CustomSourceResults.Found>()
+
     static func ask(_ pin: CustomSourcePin, query: AudioSourceQuery, forDownload: Bool) async throws -> CustomSourceResults.Found {
         guard let site = MusicCoreSite(code: pin.platform) else { throw AudioSourceMiss.noMatch }
         let epoch = try await MusicCoreAccounts.shared.requestVersion(site)
         if forDownload {
-            return try await MusicCoreRequests.shared.run(pin: pin, query: query, epoch: epoch) {
-                try await resolve(pin, site: site, query: query, epoch: epoch, forDownload: true)
+            let key = MusicCoreRequestKey(pin: pin, query: query, epoch: epoch)
+            let answer = try await requests.run(key, site: pin.platform) {
+                guard try await MusicCoreAccounts.shared.requestVersion(site) == epoch else { throw CancellationError() }
+                return try await resolve(pin, site: site, query: query, epoch: epoch, forDownload: true)
             }
+            try Task.checkCancellation()
+            guard try await MusicCoreAccounts.shared.requestVersion(site) == epoch else { throw CancellationError() }
+            return answer
         }
         return try await resolve(pin, site: site, query: query, epoch: epoch, forDownload: false)
     }
@@ -192,6 +199,7 @@ enum MusicCoreSource {
     private static func resolve(_ pin: CustomSourcePin, site: MusicCoreSite, query: AudioSourceQuery,
                                 epoch: UInt64, forDownload: Bool) async throws -> CustomSourceResults.Found {
         let songID = try await MusicCoreSongMatches.shared.match(site, query: query, version: epoch, download: forDownload)
+        try Task.checkCancellation()
         let duration = Int64(query.durationMS / 1000)
         let tier = tier(pin.token)
         var offer: MusicCoreOffer = try await read {
@@ -200,6 +208,7 @@ enum MusicCoreSource {
             }
             return ProbeInspect(site.rawValue, songID, tier, duration)
         }
+        try Task.checkCancellation()
         if forDownload, site == .soda, offer.Status == "preview" {
             offer = try await MusicCoreSoda.resolve(id: songID, tier: tier, duration: Int64(query.durationMS), version: epoch)
         }
@@ -230,31 +239,18 @@ enum MusicCoreSource {
     }
 }
 
-private actor MusicCoreRequests {
-    static let shared = MusicCoreRequests()
-    private struct Key: Hashable {
-        let pin: CustomSourcePin
-        let query: AudioSourceQuery
-        let epoch: UInt64
-    }
-    private var active: [Key: Task<CustomSourceResults.Found, Error>] = [:]
-
-    func run(pin: CustomSourcePin, query: AudioSourceQuery, epoch: UInt64,
-             resolve: @escaping @Sendable () async throws -> CustomSourceResults.Found) async throws -> CustomSourceResults.Found {
-        let key = Key(pin: pin, query: query, epoch: epoch)
-        if let existing = active[key] { return try await existing.value }
-        let task = Task { try await resolve() }
-        active[key] = task
-        defer { active[key] = nil }
-        return try await task.value
-    }
+private struct MusicCoreRequestKey: Hashable, Sendable {
+    let pin: CustomSourcePin
+    let query: AudioSourceQuery
+    let epoch: UInt64
 }
 
 private actor MusicCoreSongMatches {
     static let shared = MusicCoreSongMatches()
     private struct Key: Hashable {
         let site: MusicCoreSite
-        let query: AudioSourceQuery
+        let target: RecordingTarget
+        let keyword: String
         let version: UInt64
         let alternate: Bool
     }
@@ -266,7 +262,8 @@ private actor MusicCoreSongMatches {
         let Status: String
         let Songs: [Hit]?
     }
-    private var pending: [Key: (expires: Date, task: Task<String?, Error>)] = [:]
+    private var pending: [Key: Task<String?, Error>] = [:]
+    private var matches = MusicCoreMatchCache<Key>()
 
     func match(_ site: MusicCoreSite, query: AudioSourceQuery, version: UInt64, download: Bool) async throws -> String {
         if let exact = site.originalID(query), !exact.isEmpty { return exact }
@@ -278,34 +275,28 @@ private actor MusicCoreSongMatches {
 
     private func lookup(_ site: MusicCoreSite, query: AudioSourceQuery, version: UInt64,
                         alternate: Bool, keyword: String) async throws -> String? {
-        let key = Key(site: site, query: query, version: version, alternate: alternate)
-        let now = Date()
-        let task: Task<String?, Error>
-        if let hit = pending[key], hit.expires > now {
-            task = hit.task
-        } else {
-            pending = pending.filter { $0.value.expires > now }
-            if pending.count >= 256, let oldest = pending.min(by: { $0.value.expires < $1.value.expires }) {
-                pending[oldest.key] = nil
-            }
-            task = Task {
-                let value: Result = try await MusicCoreSource.read { ProbeSearch(site.rawValue, keyword) }
-                guard value.Status == "ok" else { throw MusicCoreError(status: value.Status) }
-                let options = (value.Songs ?? []).compactMap { hit -> AudioSourceCandidate<String>? in
-                    guard !hit.ID.isEmpty, hit.Seconds > 0, hit.Seconds <= 86_400 else { return nil }
-                    return AudioSourceCandidate(title: hit.Title, artist: hit.Artist, album: hit.Album,
-                                                durationMS: Int(hit.Seconds) * 1000, payload: hit.ID)
-                }
-                return AudioSourceTrackMatcher.best(query, in: options)
-            }
-            pending[key] = (now.addingTimeInterval(300), task)
+        try Task.checkCancellation()
+        let key = Key(site: site, target: query.target, keyword: keyword, version: version, alternate: alternate)
+        if let hit = matches.lookup(key) { return hit.id }
+        if let existing = pending[key] {
+            let matched = try await existing.value
+            try Task.checkCancellation()
+            return matched
         }
-        let matched: String?
-        do { matched = try await task.value }
-        catch {
-            pending[key] = nil
-            throw error
+        let task = Task<String?, Error> {
+            let value: Result = try await MusicCoreSource.read { ProbeSearch(site.rawValue, keyword) }
+            guard value.Status == "ok" else { throw MusicCoreError(status: value.Status) }
+            let options = (value.Songs ?? []).compactMap { hit -> AudioSourceCandidate<String>? in
+                guard !hit.ID.isEmpty, hit.Seconds > 0, hit.Seconds <= 86_400 else { return nil }
+                return AudioSourceCandidate(title: hit.Title, artist: hit.Artist, album: hit.Album,
+                                            durationMS: Int(hit.Seconds) * 1000, payload: hit.ID)
+            }
+            return AudioSourceTrackMatcher.best(query, in: options)
         }
+        pending[key] = task
+        defer { pending[key] = nil }
+        let matched = try await task.value
+        matches.store(matched, for: key)
         try Task.checkCancellation()
         return matched
     }

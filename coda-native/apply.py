@@ -470,3 +470,25 @@ replace(audio, "                    CustomSourceResults.shared.record(query, pin
                     #endif
                     CustomSourceResults.shared.record(query, pin, .failed(reason))""")
 exec(compile((overlay / "quality.py").read_text(), "quality.py", "exec"))
+
+# A cancelled download sheet releases its subscription. Script and playback
+# requests keep Coda's original detached behaviour.
+replace(audio, "        return try await waitDetached(request)", """        #if os(iOS)
+        if forDownload, case .musicCore = backend {
+            return try await withTaskCancellationHandler {
+                try await waitDetached(request)
+            } onCancel: { request.cancel() }
+        }
+        #endif
+        return try await waitDetached(request)""")
+replace(results, "        case .failed: expiry = now.addingTimeInterval(Self.failureLifetime)", """        case .failed:
+            #if os(iOS)
+            if pin.sourceID == MusicCoreSource.id {
+                if case .found? = self.outcome(query, pin) { return }
+                expiry = now.addingTimeInterval(30)
+            } else {
+                expiry = now.addingTimeInterval(Self.failureLifetime)
+            }
+            #else
+            expiry = now.addingTimeInterval(Self.failureLifetime)
+            #endif""")

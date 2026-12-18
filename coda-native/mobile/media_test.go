@@ -153,3 +153,22 @@ func TestFormatAndFailure(t *testing.T){
     if reason(fmt.Errorf("wrapped: %w",platform.ErrIncompleteAudio))!="preview"{t.Error("preview")}
     if reason(fmt.Errorf("sensitive url https://example.com/secret"))!="network"{t.Error("leak")}
 }
+
+func TestProbePrefix(t *testing.T){
+    sample:=bytes.Repeat([]byte{1},512*1024)
+    for _,tc:=range []struct{count,limit int64; want int; ok bool}{
+        {16,sampleSize,16,true},{-1,sampleSize,32,true},{100,16,16,true},
+        {128,sampleSize,0,false},{-1,512*1024+1,0,false},{0,32,0,false},
+    } {
+        result,err:=probePrefix(bytes.NewReader(sample[:32]),tc.count,tc.limit)
+        if (err==nil)!=tc.ok || len(result)!=tc.want {t.Fatal(tc)}
+    }
+    reader:=bytes.NewReader(sample)
+    alloc:=testing.AllocsPerRun(20,func(){
+        reader.Reset(sample)
+        b,e:=probePrefix(reader,-1,512*1024)
+        if e!=nil || len(b)!=len(sample) {t.Fatal("short prefix")}
+    })
+    t.Logf("512 KiB prefix allocations: %.1f",alloc)
+    if alloc>1 {t.Fatal("unexpected growth allocations")}
+}
