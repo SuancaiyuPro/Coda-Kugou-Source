@@ -82,11 +82,27 @@ final class MusicCoreAccounts: ObservableObject {
         try persist(site, raw: raw)
     }
 
-    func saveSoda(_ confirmed: PlatformQRLogin.Confirmed) throws {
+    func sodaFields() throws -> [String: String] {
+        var query = key(.soda)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+              let data = item as? Data,
+              let fields = try? JSONDecoder().decode([String: String].self, from: data) else {
+            throw MusicCoreError("网页仅提供试听，请在 MusicCore 中登录汽水音乐")
+        }
+        return fields
+    }
+
+    func saveSoda(_ confirmed: PlatformQRLogin.Confirmed, plugin: String) throws {
+        var fields = confirmed.credentials.filter { ["sessionid", "userid", "cookie"].contains($0.key) }
+        fields["plugin"] = plugin
         guard let id = confirmed.credentials["sessionid"], (8...512).contains(id.utf8.count),
               id.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0)
                   || (97...122).contains($0) || [45, 95, 46, 61].contains($0) }),
-              let raw = String(data: try JSONEncoder().encode(["sessionid": id]), encoding: .utf8) else {
+              fields["userid"]?.isEmpty == false,
+              let raw = String(data: try JSONEncoder().encode(fields), encoding: .utf8), raw.utf8.count <= 65536 else {
             throw MusicCoreError("汽水插件未返回可用登录信息，请检查插件版本")
         }
         try persist(.soda, raw: raw)
@@ -201,8 +217,9 @@ final class MusicCoreSettingsSession: ObservableObject {
             sodaSession.end()
             throw MusicCoreError("当前汽水插件没有提供登录方式，请更新插件")
         }
+        let plugin = try MusicCoreSoda.loginIdentity()
         sodaSession.musicCoreSave = { confirmed in
-            try MusicCoreAccounts.shared.saveSoda(confirmed)
+            try MusicCoreAccounts.shared.saveSoda(confirmed, plugin: plugin)
         }
         sodaLogin = page
     }

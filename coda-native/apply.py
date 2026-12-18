@@ -378,3 +378,15 @@ replace(loginFile, "            if addsAccount {", """            #if os(iOS)
             }
             #endif
             if addsAccount {""")
+
+# Never start the account-specific Qishui lookup for a playback request.
+replace(audio, "scriptInfo: [String: Any]? = nil) async throws -> CustomSourceResults.Found",
+        "scriptInfo: [String: Any]? = nil, forDownload: Bool = false) async throws -> CustomSourceResults.Found")
+replace(audio, "query: query, scriptInfo: state.info).stream",
+        "query: query, scriptInfo: state.info, forDownload: allowsDownloadOnly).stream")
+replace(audio, "MusicCoreSource.ask(pin, query: query)",
+        "MusicCoreSource.ask(pin, query: query, forDownload: forDownload)")
+replace(picker, "let found = try await CustomAudioSource.ask(pin, backend: backend, query: query)",
+        "let found = try await CustomAudioSource.ask(pin, backend: backend, query: query, forDownload: allowsDownloadOnly)")
+replace(download, "CustomAudioSource.ask(pin, backend: .musicCore, query: query)",
+        "CustomAudioSource.ask(pin, backend: .musicCore, query: query, forDownload: true)")

@@ -173,13 +173,16 @@ enum MusicCoreSource {
         }
     }
 
-    static func ask(_ pin: CustomSourcePin, query: AudioSourceQuery) async throws -> CustomSourceResults.Found {
+    static func ask(_ pin: CustomSourcePin, query: AudioSourceQuery, forDownload: Bool) async throws -> CustomSourceResults.Found {
         guard let site = MusicCoreSite(code: pin.platform) else { throw AudioSourceMiss.noMatch }
         let epoch = try await MusicCoreAccounts.shared.requestVersion(site)
         let songID = try await MusicCoreSongMatches.shared.match(site, query: query, version: epoch)
         let duration = Int64(query.durationMS / 1000)
         let tier = tier(pin.token)
-        let offer: MusicCoreOffer = try await read { ProbeInspect(site.rawValue, songID, tier, duration) }
+        var offer: MusicCoreOffer = try await read { ProbeInspect(site.rawValue, songID, tier, duration) }
+        if forDownload, site == .soda, offer.Status == "preview" {
+            offer = try await MusicCoreSoda.resolve(id: songID, tier: tier, duration: Int64(query.durationMS), version: epoch)
+        }
         try Task.checkCancellation()
         guard try await MusicCoreAccounts.shared.requestVersion(site) == epoch else { throw CancellationError() }
         guard offer.Status == "ok" else { throw MusicCoreError(status: offer.Status) }

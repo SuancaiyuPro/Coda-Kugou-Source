@@ -85,3 +85,32 @@ func TestSodaTransfer(t *testing.T) {
     a,err:=sodaOffer(data,data[24:144],info.Size,30,info,url)
     if err!=nil || a.Quality=="hires" || a.Quality=="lossless" {t.Fatal("misclassified AAC")}
 }
+
+func TestSodaAccountOffer(t *testing.T) {
+    old:=cdn
+    defer func(){cdn=old;Logout("soda")}()
+    if !RestoreAccount("soda",`{"sessionid":"test-only-1234"}`){t.Fatal("restore")}
+    epoch:=SessionVersion("soda")
+    data:=append([]byte("ID3"),make([]byte,320000)...)
+    count:=0
+    cdn=responder(func(req *http.Request)(*http.Response,error){
+        count++
+        if req.Header.Get("Cookie")!="" || req.Header.Get("X-Soda-Play-Auth")!="" {t.Error("private headers")}
+        w:=httptest.NewRecorder()
+        http.ServeContent(w,req,"audio.mp3",time.Time{},bytes.NewReader(data))
+        return w.Result(),nil
+    })
+    url:="https://media.douyinvod.com/audio"
+    ask:=func(link string,duration int64)offer{
+        var o offer
+        if json.Unmarshal([]byte(SodaAccountOffer(link,"",20000,duration,epoch)),&o)!=nil{t.Fatal("bad offer")}
+        return o
+    }
+    if ask(url,10000).Status!="preview" || ask("https://notdouyinvod.com/audio",20000).Status!="link" || count!=0 {t.Fatal("unchecked input")}
+    o:=ask(url,20000)
+    if o.Status!="ok" || !o.DownloadOnly || Stream(o.Ticket)!="" {t.Fatal(o.Status)}
+    dir:=t.TempDir()
+    if Begin(o.Ticket,dir)!="running" || final(t,o.Ticket).Status!="ok"{t.Fatal("download")}
+    Logout("soda")
+    if OfferAvailable(o.Ticket) || ask(url,20000).Status!="expired" {t.Fatal("stale login")}
+}
