@@ -363,6 +363,74 @@ replace("Features/Player/PlaybackSourcePicker.swift", "DownloadSourceSearch(trac
 
 # Use Coda's existing sign-in controls, with a separate destination only
 # for the session created from MusicCore settings.
+# Seed the familiar catalog on first visit, through Coda's normal HTTPS
+# importer. A removed catalog stays removed until explicitly restored.
+indexesFile = "Features/Pages/Plugins/PluginsView.swift"
+replace(indexesFile, "struct PluginIndexesView: View {", """struct PluginIndexesView: View {
+    private static let musicCoreURLs = [
+        "https://cdn.jsdelivr.net/gh/meizijiu-18/coda-plugins@main/index.json",
+        "https://raw.githubusercontent.com/meizijiu-18/coda-plugins/main/index.json"
+    ]
+    @AppStorage("musiccore.meiziIndexOffered.v1") private var indexOffered = false
+    @State private var loadingDefault = false
+    @State private var defaultFailed = false
+
+    private var hasDefault: Bool {
+        manager.indexes.contains { Self.musicCoreURLs.contains($0.url) }
+    }
+
+    @MainActor
+    private func loadDefault() async {
+        guard !loadingDefault else { return }
+        loadingDefault = true
+        defaultFailed = false
+        defer { loadingDefault = false }
+        await manager.bootstrap()
+        for address in Self.musicCoreURLs {
+            guard !Task.isCancelled else { return }
+            if hasDefault { indexOffered = true; return }
+            do {
+                try await manager.addIndex(address)
+                indexOffered = true
+                return
+            } catch is CancellationError {
+                return
+            } catch {
+                continue
+            }
+        }
+        if !Task.isCancelled { defaultFailed = true }
+    }
+""")
+replace(indexesFile, "                if manager.indexes.isEmpty {", """                if loadingDefault {
+                    Section { ProgressView("正在加载内置插件源…") }
+                } else if !hasDefault && (indexOffered || defaultFailed) {
+                    Section {
+                        Button(defaultFailed ? "重试加载内置插件源" : "恢复内置插件源") {
+                            Task { await loadDefault() }
+                        }
+                    } footer: {
+                        Text("meizi 的 Coda 插件源 · meizijiu-18/coda-plugins")
+                    }
+                }
+                if manager.indexes.isEmpty && !loadingDefault && !defaultFailed && !indexOffered {""")
+replace(indexesFile, '        .navigationTitle("插件源")', '''        .navigationTitle("插件源")
+        .task {
+            if !indexOffered { await loadDefault() }
+        }''')
+replace(indexesFile, '        .refreshable { await manager.refreshIndexes() }', '''        .refreshable {
+            await manager.refreshIndexes()
+            if !indexOffered && !hasDefault { await loadDefault() }
+        }''')
+replace(indexesFile, '                            Text(index.name)', '''                            Text(index.name)
+                            if Self.musicCoreURLs.contains(index.url) {
+                                Text("内置").font(.caption).foregroundStyle(.secondary)
+                            }''')
+replace(indexesFile, '                            Button("移除") { manager.removeIndex(index.url) }', '''                            Button("移除") {
+                                if Self.musicCoreURLs.contains(index.url) { indexOffered = true }
+                                manager.removeIndex(index.url)
+                            }''')
+
 sheetFile = "Features/Pages/PlatformLoginSheet.swift"
 replace(sheetFile, "    if login.methods.count > 1 {", "    if !webOnly && login.methods.count > 1 {")
 replace(sheetFile, "    let addsAccount: Bool\n    @ObservedObject var session: PlatformLoginSession\n    @ObservedObject var login: PlatformQRLogin\n\n    var body:", "    let addsAccount: Bool\n    @ObservedObject var session: PlatformLoginSession\n    @ObservedObject var login: PlatformQRLogin\n    var webOnly = false\n\n    var body:")
