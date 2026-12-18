@@ -21,6 +21,14 @@ cp -R "$ROOT/coda-native/mobile" ./mcprobe
 cp "$ROOT"/coda-native/kugou/*.go ./plugins/kugou/
 python3 - <<'PY'
 from pathlib import Path
+# An explicit Hi-Res request should try hi_res ahead of ordinary lossless.
+soda=Path("plugins/soda/platform.go")
+source=soda.read_text()
+start=source.index("case platform.QualityHiRes:")
+end=source.index("case platform.QualityHigh:",start)
+block=source[start:end]
+assert block.count("1000000")==1 and block.count("900000")==1
+soda.write_text(source[:start]+block.replace("900000","1100000")+source[end:])
 def edit(file, a,b):
     p=Path("mcprobe/"+file+".go")
     t=p.read_text()

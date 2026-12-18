@@ -59,11 +59,17 @@ func TestSodaTransfer(t *testing.T) {
     if e!=nil || !bytes.Equal(data,got) {t.Fatal("staging")}
     Logout("soda")
     if SodaAuth(key)!="" || OfferAvailable(key){t.Fatal("logout")}
+    moov:=bytes.Clone(data[24:144])
+    copy(data[24:],data[144:])
+    copy(data[len(data)-120:],moov)
+    tail,err:=inspectMedia(context.Background(),info,url,30,true)
+    if err!=nil || tail.sodaAuth!="test-only" || tail.Quality!="hires" {t.Fatal("trailing movie",err)}
+    copy(data[24:144],moov)
     delete(info.Headers,"X-Soda-Play-Auth")
-    if _,err:=sodaOffer(data,info.Size,30,info,url); reason(err)!="auth" {t.Fatal("missing permission")}
+    if _,err:=sodaOffer(data,data[24:144],info.Size,30,info,url); reason(err)!="auth" {t.Fatal("missing permission")}
     copy(data[40:],"mp4a")
     copy(data[68:],"esds")
     copy(data[300:],"enca")
-    a,err:=sodaOffer(data,info.Size,30,info,url)
+    a,err:=sodaOffer(data,data[24:144],info.Size,30,info,url)
     if err!=nil || a.Quality=="hires" || a.Quality=="lossless" {t.Fatal("misclassified AAC")}
 }

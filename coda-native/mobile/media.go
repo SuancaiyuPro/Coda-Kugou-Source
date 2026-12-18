@@ -209,7 +209,11 @@ func inspectMedia(ctx context.Context,info platform.DownloadInfo,raw string,dura
     if size>0 && duration>40 && size*8/duration<18000 {return nil,issue("preview")}
     header,err:=io.ReadAll(io.LimitReader(resp.Body,end+1))
     if err!=nil || (count>=0 && int64(len(header))!=min(count,end+1)) {return nil,issue("size")}
-    if soda {return sodaOffer(header,size,duration,info,raw)}
+    if soda {
+        meta,err:=sodaMetadata(ctx,header,size,info,raw)
+        if err!=nil {return nil,err}
+        return sodaOffer(header,meta,size,duration,info,raw)
+    }
     o,err:=describe(header,size,duration,info)
     if err!=nil{return nil,err}
     exp:=time.Now().Add(12*time.Minute)
