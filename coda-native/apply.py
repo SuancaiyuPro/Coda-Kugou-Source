@@ -398,3 +398,4 @@ replace(audio, "                    CustomSourceResults.shared.record(query, pin
                     if !forDownload && pin.sourceID == MusicCoreSource.id && pin.platform == "qs" { return }
                     #endif
                     CustomSourceResults.shared.record(query, pin, .failed(reason))""")
+exec(compile((overlay / "quality.py").read_text(), "quality.py", "exec"))
