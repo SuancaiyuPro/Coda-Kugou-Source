@@ -48,7 +48,7 @@ func TestCancellation(t *testing.T) {
 
 func TestMusicCoreBackgroundPlan(t *testing.T){
     url:="https://example.org/song"
-    r:=&resolved{offer:offer{Size:50000,Prefix:hashHead([]byte("sample"))},prefixBytes:sampleSize,
+    r:=&resolved{offer:offer{Size:50000,Prefix:hashHead([]byte("sample"))},prefixBytes:int(sampleSize),
         link:url,expires:time.Now().Add(time.Minute),info:platform.DownloadInfo{
             MD5:"00001111222233334444555566667777",Headers:map[string]string{"Referer":"https://example.org/"}}}
     k:=publish(r).Ticket

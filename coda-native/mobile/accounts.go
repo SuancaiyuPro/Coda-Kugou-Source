@@ -233,7 +233,7 @@ func BackgroundPlan(key, address string) string {
     r:=cache.items[key]
     if r==nil || r.DownloadOnly || r.sodaMedia || r.info.Downloader!=nil ||
         r.info.ValidateURL!=nil || r.info.MaxChunkSize>0 || !r.expires.After(time.Now()) ||
-        r.Size<1 || r.Size>limitSize || r.prefixBytes<16 || r.prefixBytes>sampleSize ||
+        r.Size<1 || r.Size>limitSize || r.prefixBytes<16 || int64(r.prefixBytes)>sampleSize ||
         int64(r.prefixBytes)>r.Size || len(r.Prefix)!=24 {return ""}
     u,e:=webURL(r.link)
     if e!=nil || u.String()!=address {return ""}
