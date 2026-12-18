@@ -42,7 +42,7 @@ jobs:
             source/MusicCore.xcframework
             dist/GoTests.txt
             dist/MusicBot-LICENSE.txt
-          key: musiccore-v1-xcode26.3-${{ runner.arch }}-${{ hashFiles('coda-native/mobile/*.go','coda-native/kugou/*.go','coda-native/build-core.sh') }}
+          key: musiccore-v1-xcode26.3-${{ runner.arch }}-${{ hashFiles('coda-native/mobile/*.go','coda-native/kugou/*.go','coda-native/build-core.sh','coda-native/soda_mobile.py') }}
       - name: Build and test MusicBot-Go for iOS
         if: steps.framework.outputs.cache-hit != 'true'
         run: bash coda-native/build-core.sh

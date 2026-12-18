@@ -83,7 +83,8 @@ func sodaMetadata(ctx context.Context,b []byte,total int64,info platform.Downloa
 }
 
 func sodaOffer(b,meta []byte,size,seconds int64,info platform.DownloadInfo,raw string)(*resolved,error){
-    if size<=0 || size>limitSize || len(b)<16 {return nil,issue("size")}
+    if size>160<<20 {return nil,issue("sodaLarge")}
+    if size<=0 || len(b)<16 {return nil,issue("size")}
     var auth string
     sample:=b
     mp4:=string(b[4:8])=="ftyp"
@@ -105,14 +106,4 @@ func sodaOffer(b,meta []byte,size,seconds int64,info platform.DownloadInfo,raw s
     if info.ExpiresAt!=nil && info.ExpiresAt.Before(exp) {exp=*info.ExpiresAt}
     if !exp.After(time.Now()){return nil,issue("expired")}
     return &resolved{offer:o,info:info,link:raw,expires:exp,prefixBytes:len(b),sodaMedia:true,sodaAuth:auth},nil
-}
-
-// Only the native download receiver consumes this. No session cookies, logs,
-// URL fragments, public playback headers or persisted descriptors.
-func SodaAuth(ticket string) string {
-    cache.Lock()
-    defer cache.Unlock()
-    r:=cache.items[ticket]
-    if r==nil || !r.sodaMedia || !r.expires.After(time.Now()) {return ""}
-    return r.sodaAuth
 }

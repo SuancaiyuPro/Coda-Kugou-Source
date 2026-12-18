@@ -26,7 +26,6 @@ enum MusicCoreDownload {
         guard ticket.utf8.count == 32, ticket.allSatisfy({ $0.isASCII && $0.isHexDigit }) else {
             throw OfflineAudioError.invalidResource
         }
-        let auth = ProbeSodaAuth(ticket)
         let status = ProbeBegin(ticket, directory.path)
         guard status == "running" else { throw MusicCoreError(status: status) }
         defer { ProbeCancel(ticket); ProbeForget(ticket) }
@@ -37,20 +36,7 @@ enum MusicCoreDownload {
             switch progress.Status {
             case "ok":
                 let file = directory.appendingPathComponent(ticket + "." + format.rawValue)
-                guard !auth.isEmpty else { return file }
-                guard format == .m4a else { throw OfflineAudioError.invalidResource }
-                let ready = directory.appendingPathComponent("ready.m4a")
-                let work = Task.detached(priority: .utility) {
-                    let key = try ContentDecryption.qishuiKey(playAuth: auth)
-                    try ContentDecryption.decryptQishuiFile(file, to: ready, key: key)
-                }
-                do {
-                    try await withTaskCancellationHandler(operation: { try await work.value },
-                                                          onCancel: { work.cancel() })
-                } catch is CancellationError { throw CancellationError() }
-                catch { throw MusicCoreError("汽水音频处理失败，请重新登录或更换音质") }
-                try Task.checkCancellation()
-                return ready
+                return file
             case "running": try await Task.sleep(nanoseconds: 200_000_000)
             default: throw MusicCoreError(status: progress.Status)
             }

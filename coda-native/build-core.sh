@@ -48,7 +48,8 @@ edit('media','if e==nil{return encode(publish(res))}',"""if e==nil{
             return encode(publish(res))
         }""")
 PY
-gofmt -w mcprobe/*.go plugins/kugou/coda_source.go
+python3 "$ROOT/coda-native/soda_mobile.py"
+gofmt -w plugins/soda/client.go mcprobe/*.go plugins/kugou/coda_source.go
 go get -tool "golang.org/x/mobile/cmd/gobind@$MOBILE" "golang.org/x/mobile/cmd/gomobile@$MOBILE"
 go install golang.org/x/mobile/cmd/{gomobile,gobind}
 PROBE_LIVE=0 go test -mod=mod -v -count=1 ./mcprobe | tee "$ROOT/dist/GoTests.txt"

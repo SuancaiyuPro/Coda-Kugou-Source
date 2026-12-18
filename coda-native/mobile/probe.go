@@ -98,7 +98,10 @@ func Search(name, keyword string) (out string) {
         defer cancel()
         tracks, err := s.p.Search(ctx, keyword, 5)
         if ctx.Err() != nil { return encode(results{Status:"timeout"}) }
-        if err != nil { return encode(results{Status:reason(err)}) }
+        if err != nil {
+            if name=="soda" && reason(err)=="network" {return encode(results{Status:"sodaSearch"})}
+            return encode(results{Status:reason(err)})
+        }
         res := results{Status:"ok", Songs:[]song{}}
         for _, t := range tracks {
             if strings.TrimSpace(t.Title) == "" || strings.TrimSpace(t.ID)=="" { continue }

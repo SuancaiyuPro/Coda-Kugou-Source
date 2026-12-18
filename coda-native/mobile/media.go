@@ -259,7 +259,14 @@ func Inspect(name,id,level string,seconds int64)(out string){
         }
         if seconds<=0 || seconds>24*3600{return fail("duration")}
         info,e:=s.p.GetDownloadInfo(ctx,id,q)
-        if e!=nil {return fail(reason(e))}
+        if e!=nil {
+            if name=="soda" && reason(e)=="network" {
+                if strings.Contains(e.Error(),"play infos") {return fail("sodaPlayer")}
+                if strings.Contains(e.Error(),"player info url missing") {return fail("sodaURL")}
+                return fail("sodaInfo")
+            }
+            return fail(reason(e))
+        }
         if info==nil || info.URL=="" {return fail("unavailable")}
 
         seen:=map[string]bool{}
@@ -282,6 +289,7 @@ func Inspect(name,id,level string,seconds int64)(out string){
             why=reason(e)
             if ctx.Err()!=nil || why=="http429" {break}
         }
+        if name=="soda" && why=="network" {return fail("sodaProbe")}
         return fail(why)
     }
     return fail("input")
