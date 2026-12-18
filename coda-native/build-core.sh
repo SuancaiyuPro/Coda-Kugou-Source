@@ -21,6 +21,41 @@ cp -R "$ROOT/coda-native/mobile" ./mcprobe
 cp "$ROOT"/coda-native/kugou/*.go ./plugins/kugou/
 python3 - <<'PY'
 from pathlib import Path
+# A mobile QR attempt has its own disposable client. Carry server cookies
+# through the challenge only, and tolerate short iOS network interruptions.
+qr=Path("plugins/netease/login_qr.go")
+src=qr.read_text()
+def replaceQR(old,new):
+    global src
+    assert src.count(old)==1,old
+    src=src.replace(old,new)
+replaceQR('"net/http"', '"net/http"\n "net/http/cookiejar"\n "errors"\n "net"')
+replaceQR('unikey, err := n.client.CreateQRCodeKey(ctx)', '''jar, err := cookiejar.New(nil)
+    if err != nil { return nil,err }
+    n.client.baseData.Client.Jar = jar
+    unikey, err := n.client.CreateQRCodeKey(ctx)''')
+replaceQR('skipInitialPending := true','skipInitialPending := true\n failures := 0')
+replaceQR('onUpdate(platform.QRLoginUpdate{}, err)', '''var transient net.Error
+                if failures < 3 && (errors.As(err,&transient) || errors.Is(err,io.ErrUnexpectedEOF) || errors.Is(err,io.EOF)) {
+                    failures++
+                    select {
+                    case <-pollCtx.Done(): return
+                    case <-time.After(time.Duration(failures)*time.Second): continue
+                    }
+                }
+                onUpdate(platform.QRLoginUpdate{}, err)''')
+replaceQR('resp := result.Response','''failures = 0
+            resp := result.Response
+            if resp.Code < 800 || resp.Code > 803 {
+                onUpdate(platform.QRLoginUpdate{},fmt.Errorf("netease qr check failed: code=%d",resp.Code))
+                return
+            }''')
+replaceQR('return body, resp.Cookies(), nil','''cookies := resp.Cookies()
+    if client.Jar != nil && strings.Contains(req.URL.Path, "/qrcode/client/login") {
+        for _, c := range client.Jar.Cookies(req.URL) { if c.Name=="MUSIC_U" && !strings.Contains(string(body),"MUSIC_U=") { cookies = append(cookies,c) } }
+    }
+    return body, cookies, nil''')
+qr.write_text(src)
 # An explicit Hi-Res request should try hi_res ahead of ordinary lossless.
 soda=Path("plugins/soda/platform.go")
 source=soda.read_text()
@@ -49,7 +84,7 @@ edit('media','if e==nil{return encode(publish(res))}',"""if e==nil{
         }""")
 PY
 python3 "$ROOT/coda-native/soda_mobile.py"
-gofmt -w plugins/soda/client.go mcprobe/*.go plugins/kugou/coda_source.go
+gofmt -w plugins/netease/login_qr.go plugins/soda/client.go mcprobe/*.go plugins/kugou/coda_source.go
 go get -tool "golang.org/x/mobile/cmd/gobind@$MOBILE" "golang.org/x/mobile/cmd/gomobile@$MOBILE"
 go install golang.org/x/mobile/cmd/{gomobile,gobind}
 PROBE_LIVE=0 go test -mod=mod -v -count=1 ./mcprobe | tee "$ROOT/dist/GoTests.txt"

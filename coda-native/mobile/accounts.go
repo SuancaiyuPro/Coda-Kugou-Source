@@ -62,6 +62,7 @@ func makeClient(name string,d map[string]string,save func(map[string]string)erro
     case "netease":
         c:=netease.New(d["music_u"],false,l,save)
         if d["cookie"]!="" { if err:=c.SetCookieString(d["cookie"]);err!=nil{return nil} }
+        if d!=nil && (strings.TrimSpace(d["music_u"])=="" || c.CookieMap()["MUSIC_U"]!=d["music_u"]) {return nil}
         return netease.NewPlatform(c,false)
     case "bilibili":return bilibili.NewPlatform(bilibili.New(l,d["cookie"],d["refresh_token"],false,0,save),1)
     }
@@ -110,6 +111,8 @@ func (a *login) update(u platform.QRLoginUpdate,err error) {
     a.Lock();defer a.Unlock()
     if a.state!="pending" && a.state!="scanned" {return}
     switch {
+    case err!=nil && a.name=="netease" && strings.Contains(err.Error(),"netease qr login missing"):a.state="noSession"
+    case err!=nil && a.name=="netease" && strings.Contains(err.Error(),"netease qr check failed"):a.state="qrRejected"
     case err!=nil:a.state=reason(err)
     case u.Final && u.State=="success" && credentialsOK(a.name,a.saved):a.state="success"
     case u.Final && u.State=="expired":a.state="expired"
