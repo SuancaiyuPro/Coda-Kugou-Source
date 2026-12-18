@@ -34,7 +34,23 @@ replaceQR('unikey, err := n.client.CreateQRCodeKey(ctx)', '''jar, err := cookiej
     if err != nil { return nil,err }
     n.client.baseData.Client.Jar = jar
     unikey, err := n.client.CreateQRCodeKey(ctx)''')
-replaceQR('skipInitialPending := true','skipInitialPending := true\n failures := 0')
+replaceQR('func (n *NeteasePlatform) StartQRLogin', '''type qrUserAgentKey struct{}
+func (n *NeteasePlatform) StartQRLogin''')
+replaceQR('unikey, err := n.client.CreateQRCodeKey(ctx)', '''ua := chooseUserAgent()
+    unikey, err := n.client.CreateQRCodeKey(context.WithValue(ctx, qrUserAgentKey{}, ua))''')
+replaceQR('pollCtx, cancel := context.WithCancel(ctx)','pollCtx, cancel := context.WithCancel(context.WithValue(ctx, qrUserAgentKey{}, ua))')
+replaceQR('req.Header.Set("User-Agent", chooseUserAgent())','''ua,_ := ctx.Value(qrUserAgentKey{}).(string)
+    if ua=="" { ua=chooseUserAgent() }
+    req.Header.Set("User-Agent", ua)''')
+replaceQR('return &neteaseQRCheckResult{Response: &resp, Cookies: cookies}, nil','''if resp.Code==200 || resp.Code==0 {
+        var envelope struct { Data neteaseQRCheckResponse `json:"data"` }
+        if json.Unmarshal(body,&envelope)==nil && envelope.Data.Code!=0 {
+            if envelope.Data.Cookie=="" { envelope.Data.Cookie=resp.Cookie }
+            resp=envelope.Data
+        }
+    }
+    return &neteaseQRCheckResult{Response: &resp, Cookies: cookies}, nil''')
+replaceQR('skipInitialPending := true','skipInitialPending := true\n failures,unknown := 0,0')
 replaceQR('onUpdate(platform.QRLoginUpdate{}, err)', '''var transient net.Error
                 if failures < 3 && (errors.As(err,&transient) || errors.Is(err,io.ErrUnexpectedEOF) || errors.Is(err,io.EOF)) {
                     failures++
@@ -47,8 +63,22 @@ replaceQR('onUpdate(platform.QRLoginUpdate{}, err)', '''var transient net.Error
 replaceQR('resp := result.Response','''failures = 0
             resp := result.Response
             if resp.Code < 800 || resp.Code > 803 {
-                onUpdate(platform.QRLoginUpdate{},fmt.Errorf("netease qr check failed: code=%d",resp.Code))
-                return
+                unknown++
+                stop := unknown >= 5
+                switch resp.Code {
+                case 401,403,429,-460,-462: stop=true
+                }
+                onUpdate(platform.QRLoginUpdate{State:"qrCheck",Message:fmt.Sprint(resp.Code),Final:stop},nil)
+                if stop { return }
+                select {
+                case <-pollCtx.Done(): return
+                case <-time.After(time.Duration(unknown+1)*time.Second): continue
+                }
+            }
+            if unknown>0 {
+                unknown=0
+                skipInitialPending=false
+                lastState=""
             }''')
 replaceQR('return body, resp.Cookies(), nil','''cookies := resp.Cookies()
     if client.Jar != nil && strings.Contains(req.URL.Path, "/qrcode/client/login") {

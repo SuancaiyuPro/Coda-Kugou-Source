@@ -183,7 +183,12 @@ final class MusicCoreQRLogin: ObservableObject {
                 try MusicCoreAccounts.shared.save(site, handle: code.Handle)
                 return
             case "noSession": throw MusicCoreError("网易云已确认扫码，但未返回有效登录凭据，请重新扫码")
-            case "qrRejected": throw MusicCoreError("网易云未接受登录请求，请在官方 App 检查账号后重试")
+            case let state where state.hasPrefix("qrRetry:"):
+                status = "网易云状态码 \(state.dropFirst(8))，正在重试，请保留二维码"
+            case "qrStopped:429":
+                throw MusicCoreError("网易云请求过于频繁（429），请稍后再试")
+            case let state where state.hasPrefix("qrStopped:"):
+                throw MusicCoreError("网易云扫码状态查询失败（状态码 \(state.dropFirst(10))）")
             case "network" where site == .netease, "timeout" where site == .netease: throw MusicCoreError("网易云登录查询中断，请检查网络后刷新二维码")
             case "expired", "timeout": throw MusicCoreError("二维码已过期，请刷新")
             default: throw MusicCoreError("平台未完成登录，请刷新二维码")

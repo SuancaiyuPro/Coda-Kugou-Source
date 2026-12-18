@@ -20,7 +20,7 @@ xcodebuild -workspace ios/CodaIOS.xcworkspace -scheme CodaIOS -configuration Rel
   -destination 'generic/platform=iOS' -derivedDataPath "$DD" \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_ENTITLEMENTS= DEVELOPMENT_TEAM= \
   CODA_BUNDLE_IDENTIFIER=app.suancaiyupro.codamusiccore 'CODA_APP_NAME=Coda MC' \
-  MARKETING_VERSION=0.3.9 CURRENT_PROJECT_VERSION=39 \
+  MARKETING_VERSION=0.3.10 CURRENT_PROJECT_VERSION=40 \
   'OTHER_LDFLAGS=$(inherited) -framework Security -framework SystemConfiguration' \
   build > "$TMP/build.log" 2>&1 || {
     (grep -E 'error:|[Uu]ndefined symbols|incompatible|^ld:|BUILD FAILED' "$TMP/build.log" | cut -c1-350 | sort -u | head -65) || :
@@ -48,12 +48,12 @@ otool -L "$BIN" > "$TMP/libs.txt"
 if grep -q 'MusicCore.framework/' "$TMP/libs.txt"; then echo "Dynamic dependency unexpected";exit 1;fi
 LC_ALL=C grep -aq 'MusicBot-Go/mcprobe' "$BIN"
 echo 'Verified statically linked MusicCore'
-zip -qry "$ROOT/dist/Coda-MusicCore-0.3.9-unsigned.ipa" Payload
-unzip -tq "$ROOT/dist/Coda-MusicCore-0.3.9-unsigned.ipa"
+zip -qry "$ROOT/dist/Coda-MusicCore-0.3.10-unsigned.ipa" Payload
+unzip -tq "$ROOT/dist/Coda-MusicCore-0.3.10-unsigned.ipa"
 cd "$ROOT"
 cd dist
 {
-  shasum -a 256 Coda-MusicCore-0.3.9-unsigned.ipa
+  shasum -a 256 Coda-MusicCore-0.3.10-unsigned.ipa
   echo "Coda revision: $(git -C ../source rev-parse HEAD)"
   echo "Custom source revision: $(git -C .. rev-parse HEAD)"
   cat GoTests.txt

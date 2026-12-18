@@ -8,6 +8,7 @@ import (
     "encoding/hex"
     "encoding/json"
     "strings"
+    "strconv"
     "sync"
     "time"
 
@@ -93,6 +94,7 @@ func Logout(name string){activate(name,nil)}
 type login struct {
     sync.Mutex
     name,state string
+    retryCode string
     saved map[string]string
     stop context.CancelFunc
 }
@@ -110,9 +112,15 @@ func (a *login) save(fields map[string]string) error {
 func (a *login) update(u platform.QRLoginUpdate,err error) {
     a.Lock();defer a.Unlock()
     if a.state!="pending" && a.state!="scanned" {return}
+    a.retryCode=""
+    if a.name=="netease" && u.State=="qrCheck" && err==nil {
+        if code,e:=strconv.Atoi(u.Message);e==nil {
+            if u.Final {a.state="qrStopped:"+strconv.Itoa(code)} else {a.retryCode=strconv.Itoa(code)}
+            return
+        }
+    }
     switch {
     case err!=nil && a.name=="netease" && strings.Contains(err.Error(),"netease qr login missing"):a.state="noSession"
-    case err!=nil && a.name=="netease" && strings.Contains(err.Error(),"netease qr check failed"):a.state="qrRejected"
     case err!=nil:a.state=reason(err)
     case u.Final && u.State=="success" && credentialsOK(a.name,a.saved):a.state="success"
     case u.Final && u.State=="expired":a.state="expired"
@@ -167,6 +175,7 @@ func LoginOpen(name string)(result string){
 func LoginState(handle string)string{
     if v,ok:=scans.Load(handle);ok{
         a:=v.(*login);a.Lock();defer a.Unlock()
+        if a.retryCode!="" {return "qrRetry:"+a.retryCode}
         return a.state
     }
     return "expired"
