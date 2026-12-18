@@ -125,3 +125,76 @@ replace(download, '        let outcome = await AudioSourceResolver.attempt(custo
         }
         #endif
         let outcome = await AudioSourceResolver.attempt(custom,''')
+
+# The auto row is a preview. Read only already resolved entries. Do not
+# trigger network traffic or change the pin/quality sent to the manager.
+replace(view, '''                        LabeledContent("自动选择音源", value: settings.preferredDownloadQuality.displayName)
+                            .contentShape(Rectangle())''', '''                        #if os(iOS)
+                        automaticSourceRow
+                        #else
+                        LabeledContent("自动选择音源", value: settings.preferredDownloadQuality.displayName)
+                            .contentShape(Rectangle())
+                        #endif''')
+replace(view, '    private var subtitle: String {', '''    #if os(iOS)
+    private var originName: String {
+        let provider = AudioSourceQuery(track: track).origin
+        switch provider.rawValue {
+        case "qishui", "soda": return "汽水音乐"
+        case "netease": return "网易云音乐"
+        case "qq", "qqmusic": return "QQ 音乐"
+        case "kugou": return "酷狗音乐"
+        case "kuwo": return "酷我音乐"
+        case "bodian": return "波点音乐"
+        case "bilibili": return "哔哩哔哩"
+        default: return provider.name
+        }
+    }
+
+    private var automaticSourceRow: some View {
+        let quality = settings.preferredDownloadQuality
+        let platform = search.previewPlatform(for: quality)
+        let caption = platform.map { "预计 " + $0 } ?? ("原曲 " + originName)
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                Text("自动选择音源").fixedSize()
+                Spacer(minLength: 0)
+                Text(caption).font(.subheadline).foregroundStyle(.secondary).fixedSize()
+                Spacer(minLength: 0)
+                Text(quality.displayName).foregroundStyle(.secondary).fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text("自动选择音源")
+                Text(caption + " · " + quality.displayName)
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+    #endif
+
+    private var subtitle: String {''')
+replace(picker, "    static func highestNative(_ track: Track) async throws -> CustomSourcePin {", """    func previewPlatform(for quality: AudioQuality) -> String? {
+        guard allowsDownloadOnly else { return nil }
+        let picksHighest = quality == .hires && sources.map({ $0.id }) == [MusicCoreSource.id]
+        for source in sources {
+            var choice: (name: String, score: [Int])?
+            for platform in source.platforms {
+                for row in platform.rows {
+                    guard !row.isQuerying, case .found(let result)? = row.result,
+                          (picksHighest || result.quality == quality), result.format != nil,
+                          let hit = CustomSourceResults.shared.found(query, row.pin), hit.reached else { continue }
+                    let name = MusicCoreSite(code: platform.code)?.name ?? platform.name
+                    let score = hit.musicCore?.score ?? [Self.rank(result.quality), 0, 0, (hit.stream.bitrate ?? 0) / 1000]
+                    if choice.map({ MusicCoreRanking.precedes($0.score, score) }) ?? true {
+                        choice = (name, score)
+                    }
+                }
+            }
+            if let choice { return choice.name }
+        }
+        return nil
+    }
+
+    static func highestNative(_ track: Track) async throws -> CustomSourcePin {""")
