@@ -45,3 +45,24 @@ func TestCancellation(t *testing.T) {
     a.update(platform.QRLoginUpdate{State:"success",Final:true},nil)
     if ctx.Err()==nil || LoginSecret("cancel","netease")!="" || LoginState("cancel")!="expired"{t.Fatal("late completion")}
 }
+
+func TestMusicCoreBackgroundPlan(t *testing.T){
+    url:="https://example.org/song"
+    r:=&resolved{offer:offer{Size:50000,Prefix:hashHead([]byte("sample"))},prefixBytes:sampleSize,
+        link:url,expires:time.Now().Add(time.Minute),info:platform.DownloadInfo{
+            MD5:"00001111222233334444555566667777",Headers:map[string]string{"Referer":"https://example.org/"}}}
+    k:=publish(r).Ticket
+    defer func(){cache.Lock();delete(cache.items,k);cache.Unlock()}()
+    if BackgroundPlan(k,url)=="" || BackgroundPlan(k,url+"2")!="" {t.Fatal("ticket binding")}
+    r.info.Headers["Cookie"]="private"
+    if BackgroundPlan(k,url)!="" {t.Fatal("sensitive headers")}
+    r.info.Headers=nil
+    r.DownloadOnly=true
+    if BackgroundPlan(k,url)!="" {t.Fatal("special downloader")}
+    r.DownloadOnly=false
+    r.info.MaxChunkSize=1024
+    if BackgroundPlan(k,url)!="" {t.Fatal("chunk constraint")}
+    r.info.MaxChunkSize=0
+    r.expires=time.Now().Add(-time.Minute)
+    if BackgroundPlan(k,url)!="" {t.Fatal("expired ticket")}
+}

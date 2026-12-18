@@ -198,3 +198,18 @@ replace(picker, "    static func highestNative(_ track: Track) async throws -> C
     }
 
     static func highestNative(_ track: Track) async throws -> CustomSourcePin {""")
+
+# Filter failed candidates before deduplication or a failed high tier
+# could hide a good copy at another provider and stop lower-tier probes.
+replace(picker, "    static func highestNative(_ track: Track) async throws -> CustomSourcePin {", """    private var excludedFiles: [MusicCoreFile] = []
+
+    static func highestNative(_ track: Track, excluding: [MusicCoreFile] = []) async throws -> CustomSourcePin {""")
+replace(picker, "        await search.askRemaining(sourceID: MusicCoreSource.id)", """        search.excludedFiles = excluding
+        search.refresh()
+        await search.askRemaining(sourceID: MusicCoreSource.id)""")
+replace(picker, "                        var row = Row(pin: pin, isQuerying:", """                        #if os(iOS)
+                        if pin.sourceID == MusicCoreSource.id && excludedFiles.contains(where: { $0.platform == code && $0.token == token }) { return nil }
+                        #endif
+                        var row = Row(pin: pin, isQuerying:""")
+replace(picker, "                                if let key = MusicCoreRanking.fingerprint(", """                                if excludedFiles.contains(where: { $0.matches(code, token, offer.Prefix, offer.Size) }) { return nil }
+                                if let key = MusicCoreRanking.fingerprint(""")

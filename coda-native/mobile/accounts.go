@@ -224,3 +224,31 @@ func StreamHeaders(address string) string {
     }
     return "{}"
 }
+
+// BackgroundPlan is only for direct, already probed public media. The
+// system downloader cannot enforce adapter callbacks or chunk boundaries.
+func BackgroundPlan(key, address string) string {
+    cache.Lock()
+    defer cache.Unlock()
+    r:=cache.items[key]
+    if r==nil || r.DownloadOnly || r.sodaMedia || r.info.Downloader!=nil ||
+        r.info.ValidateURL!=nil || r.info.MaxChunkSize>0 || !r.expires.After(time.Now()) ||
+        r.Size<1 || r.Size>limitSize || r.prefixBytes<16 || r.prefixBytes>sampleSize ||
+        int64(r.prefixBytes)>r.Size || len(r.Prefix)!=24 {return ""}
+    u,e:=webURL(r.link)
+    if e!=nil || u.String()!=address {return ""}
+    if _,e:=hex.DecodeString(r.Prefix);e!=nil{return ""}
+    digest:=strings.ToLower(strings.TrimSpace(r.info.MD5))
+    if len(digest)!=32 {digest=""}
+    if _,e:=hex.DecodeString(digest);e!=nil{return ""}
+    headers:=map[string]string{}
+    for name,value:=range r.info.Headers {
+        switch strings.ToLower(name) {
+        case "user-agent","referer","origin","accept":
+            if strings.ContainsAny(value,"\r\n"){return ""}
+            headers[name]=value
+        default: return ""
+        }
+    }
+    return encode(struct{Digest string; Count int; Headers map[string]string}{digest,r.prefixBytes,headers})
+}

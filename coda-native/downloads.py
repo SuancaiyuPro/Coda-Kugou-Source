@@ -100,3 +100,92 @@ replace(manager, '''    static func message(for error: Error) -> String {
         if let error = error as? MusicCoreError { return error.localizedDescription }
         #endif
         if let offline''')
+
+# Public direct media can be handed to Coda's persistent URLSession.
+# Keep credentials, signed URLs and adapter tickets out of the job catalog.
+replace("Core/Storage/OfflineAudio.swift", "    var musicCoreTicket: String? = nil", """    var musicCoreTicket: String? = nil
+    var musicCoreFile: MusicCoreFile? = nil
+    var musicCoreHeaders: [String: String]? = nil""")
+replace(download, "url: found.stream.url, scope: accountScope)", "url: found.stream.url, scope: accountScope, pin: pin)")
+models = "Core/Storage/DownloadModels.swift"
+replace(models, "    var retries = 0", """    var retries = 0
+    #if os(iOS)
+    var musicCoreFile: MusicCoreFile?
+    var musicCoreExcluded: [MusicCoreFile]?
+    var musicCoreAutomatic: Bool?
+    #endif""")
+replace(models, "        descriptor = nil", """        descriptor = nil
+        #if os(iOS)
+        musicCoreFile = nil
+        musicCoreExcluded = nil
+        musicCoreAutomatic = nil
+        #endif""")
+transportFile = "Core/Storage/BackgroundDownloadTransport.swift"
+replace(transportFile, "        let preferred = NeteaseCDNHost.preferred(for: resource.url)", """        #if os(iOS)
+        let preferred = resource.musicCoreFile == nil ? NeteaseCDNHost.preferred(for: resource.url) : resource.url
+        #else
+        let preferred = NeteaseCDNHost.preferred(for: resource.url)
+        #endif""")
+replace(transportFile, "        let task = resumeData.map", """        #if os(iOS)
+        if let headers = resource.musicCoreHeaders {
+            request.setValue(nil, forHTTPHeaderField: "User-Agent")
+            for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
+        }
+        #endif
+        let task = resumeData.map""")
+replace(manager, "            if resource.musicCoreTicket != nil, resumeData != nil {", """            if resumeData != nil && (resource.musicCoreTicket != nil || catalog.jobs[i].musicCoreFile != resource.musicCoreFile) {""")
+replace(manager, "            catalog.jobs[i].descriptor = resource.descriptor", """            #if os(iOS)
+            catalog.jobs[i].musicCoreFile = resource.musicCoreFile
+            catalog.jobs[i].musicCoreAutomatic = automatic && resource.musicCoreFile != nil
+            #endif
+            catalog.jobs[i].descriptor = resource.descriptor""")
+replace(manager, "                try await store.importDownload(at: transport.inbox.appendingPathComponent(receipt.fileName)", """                #if os(iOS)
+                if let file = job.musicCoreFile {
+                    try MusicCoreDownload.verify(transport.inbox.appendingPathComponent(receipt.fileName), match: file)
+                }
+                #endif
+                try await store.importDownload(at: transport.inbox.appendingPathComponent(receipt.fileName)""")
+replace(manager, "            if let pin = job.pin, checksCustomSource {", """            #if os(iOS)
+            let automatic = checksCustomSource && (job.pin.map { $0.sourceID == MusicCoreSource.id && $0.platform == "best" }
+                ?? (job.quality == AudioQuality.hires.rawValue && CustomSourceStore.shared.enabledSources.map { $0.id } == [MusicCoreSource.id]))
+            var selected = job.pin
+            if automatic {
+                selected = try await DownloadSourceSearch.highestNative(job.track, excluding: job.musicCoreExcluded ?? [])
+            }
+            #else
+            let selected = job.pin
+            #endif
+            if let pin = selected, checksCustomSource {""")
+replace(manager, "            resumed.append(job)", """            #if os(iOS)
+            if job.status == .failed || job.status == .unavailable { catalog.jobs[i].musicCoreExcluded = nil }
+            #endif
+            resumed.append(job)""")
+replace(manager, "        let delays: [Duration] = [.seconds(1), .seconds(2), .seconds(4)]", """        #if os(iOS)
+        let live = catalog.jobs[i]
+        let rejected = (error as? RejectedResponse)?.statusCode ?? 0
+        let badAudio = (error as? OfflineAudioError).map {
+            [.invalidAudio, .checksumMismatch, .changedResource, .incomplete, .invalidResponse].contains($0)
+        } ?? false
+        let candidateError = (error as? MusicCoreError)?.transferFailure == true || badAudio ||
+            [404, 410, 416, 500, 502, 503, 504].contains(rejected)
+        if let file = live.musicCoreFile, [.downloading, .verifying].contains(live.status),
+           network.permits(live), MusicCoreFile.canFallback(automatic: live.musicCoreAutomatic == true,
+                failures: live.musicCoreExcluded?.count ?? 0, retryable: candidateError) {
+            try? await persistence.saveResumeData(nil, jobID: job.id)
+            guard current(job), let j = index(job.id) else { return }
+            catalog.jobs[j].musicCoreExcluded = (live.musicCoreExcluded ?? []) + [file]
+            catalog.jobs[j].musicCoreFile = nil
+            catalog.jobs[j].attempt = nil
+            catalog.jobs[j].descriptor = nil
+            catalog.jobs[j].receivedBytes = 0
+            catalog.jobs[j].expectedBytes = 0
+            catalog.jobs[j].status = .queued
+            catalog.jobs[j].errorMessage = nil
+            progress.values[job.id] = nil
+            if workers[job.id]?.attempt == job.attempt { workers[job.id] = nil }
+            RunLog.info(.download, "MusicCore 自动下载候选失效，重新按实际音质选择")
+            publish(); try? await persist(); schedule()
+            return
+        }
+        #endif
+        let delays: [Duration] = [.seconds(1), .seconds(2), .seconds(4)]""")

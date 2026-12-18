@@ -73,6 +73,7 @@ enum MusicCoreSite: String, CaseIterable, Identifiable, Sendable {
 
 struct MusicCoreError: LocalizedError, Sendable {
     let text: String
+    var transferFailure = false
     init(_ text: String) { self.text = text }
     var errorDescription: String? { text }
 
