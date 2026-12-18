@@ -1,0 +1,319 @@
+#!/usr/bin/env python3
+"""Apply the custom-source integration to the pinned Coda snapshot."""
+from pathlib import Path
+import shutil
+import sys
+
+overlay = Path(__file__).resolve().parent
+checkout = Path(sys.argv[1]).resolve()
+root = checkout / "Sources/Coda"
+
+def replace(path, before, after):
+    file = root / path
+    text = file.read_text()
+    if text.count(before) != 1:
+        raise ValueError(f"{file}: expected one occurrence of {before[:90]!r}")
+    file.write_text(text.replace(before, after))
+
+dest = root / "Core/Player/AudioSources/CustomSource"
+for file in (overlay / "swift").glob("*.swift"):
+    shutil.copyfile(file, dest / file.name)
+
+replace(checkout / "Package.swift",
+        '    targets: [\n        .target(\n            name: "CodaCore",\n            dependencies: [',
+        '''    targets: [
+        .binaryTarget(name: "MusicCore", path: "MusicCore.xcframework"),
+        .target(
+            name: "CodaCore",
+            dependencies: [
+                .target(name: "MusicCore", condition: .when(platforms: [.iOS])),''')
+
+base = "Core/Player/AudioSources/CustomSource/"
+store = base + "CustomSourceStore.swift"
+replace(store, "    var info: [String: String] {", '''    var isMusicCore: Bool {
+        #if os(iOS)
+        return id == MusicCoreSource.id
+        #else
+        return false
+        #endif
+    }
+
+    var info: [String: String] {''')
+replace(store, "/// The user's imported audio sources:", '''enum CustomSourceBackend: Sendable {
+    case script(LXScriptRuntime)
+    #if os(iOS)
+    case musicCore
+    #endif
+}
+
+/// The user's imported audio sources:''')
+replace(store, "    static let shared = CustomSourceStore()", '''    #if os(iOS)
+    static let shared = CustomSourceStore(includeMusicCore: true)
+    #else
+    static let shared = CustomSourceStore()
+    #endif''')
+replace(store, '''    init(fileURL: URL = CodaDirectories.applicationSupport("CustomSources").appendingPathComponent("sources.json")) {''',
+        '''    init(fileURL: URL = CodaDirectories.applicationSupport("CustomSources").appendingPathComponent("sources.json"),
+         includeMusicCore: Bool = false) {''')
+replace(store, "            sources = Self.enabledFirst(stored)\n        }\n    }", '''            sources = Self.enabledFirst(stored.filter { !$0.isMusicCore })
+        }
+        #if os(iOS)
+        if includeMusicCore {
+            let defaults = UserDefaults.standard
+            let previous = sources.filter(MusicCoreSource.replaces)
+            let enabled = defaults.object(forKey: MusicCoreSource.enablePreference) as? Bool
+            if enabled == nil, !previous.isEmpty {
+                for i in sources.indices where MusicCoreSource.replaces(sources[i]) {
+                    sources[i].isEnabled = false
+                }
+                defaults.set(previous.contains(where: \\.isEnabled), forKey: MusicCoreSource.enablePreference)
+                save()
+            }
+            let builtin = CustomSource(id: MusicCoreSource.id, name: MusicCoreSource.name,
+                                       summary: "本机音源", version: "0.2.0", author: "", homepage: "",
+                                       script: "", sourceURL: nil,
+                                       isEnabled: enabled ?? (previous.isEmpty || previous.contains(where: \\.isEnabled)),
+                                       importedAt: .distantPast, capabilities: MusicCoreSource.capabilities())
+            sources = Self.enabledFirst([builtin] + sources)
+            statuses[builtin.id] = .ready
+        }
+        #endif
+    }''')
+replace(store, '''    var enabledSources: [CustomSource] { sources.filter(\\.isEnabled) }
+    var hasEnabledSources: Bool { sources.contains(where: \\.isEnabled) }''', '''    var enabledSources: [CustomSource] {
+        sources.filter { $0.isEnabled && (!$0.isMusicCore || $0.capabilities?.isEmpty == false) }
+    }
+
+    var hasEnabledSources: Bool { !enabledSources.isEmpty }''')
+replace(store, '''        let existing = sources.firstIndex { $0.name == String(name.prefix(48)) }''',
+        '''        let existing = sources.firstIndex { !$0.isMusicCore && $0.name == String(name.prefix(48)) }''')
+replace(store, '''        sources[index].isEnabled = enabled
+        sources = Self.enabledFirst(sources)''', '''        sources[index].isEnabled = enabled
+        sources = Self.enabledFirst(sources)
+        #if os(iOS)
+        if id == MusicCoreSource.id {
+            UserDefaults.standard.set(enabled, forKey: MusicCoreSource.enablePreference)
+            MusicCoreAccounts.shared.sourceChanged()
+            return
+        }
+        #endif''')
+replace(store, '''    func remove(_ id: String) {
+        if let source''', '''    func remove(_ id: String) {
+        guard sources.first(where: { $0.id == id })?.isMusicCore != true else { return }
+        if let source''')
+replace(store, '''    func reload(_ id: String) async {
+        if let source''', '''    func reload(_ id: String) async {
+        guard sources.first(where: { $0.id == id })?.isMusicCore != true else { return }
+        if let source''')
+replace(store, "            for source in enabledSources where runtimes[source.id] == nil && loading[source.id] == nil {",
+        "            for source in enabledSources where !source.isMusicCore && runtimes[source.id] == nil && loading[source.id] == nil {")
+replace(store, "        guard sources.contains(where: { $0.id == id && $0.isEnabled }) else { return nil }",
+        "        guard sources.contains(where: { $0.id == id && $0.isEnabled && !$0.isMusicCore }) else { return nil }")
+replace(store, "    // MARK: - Runtimes", '''    #if os(iOS)
+    func refreshMusicCoreCapabilities() {
+        guard let index = sources.firstIndex(where: \\.isMusicCore) else { return }
+        sources[index].capabilities = MusicCoreSource.capabilities()
+    }
+    #endif
+
+    func backend(for id: String) async throws -> (CustomSourceBackend, LXScriptRuntime.Capabilities) {
+        #if os(iOS)
+        if id == MusicCoreSource.id {
+            guard let source = enabledSources.first(where: \\.isMusicCore),
+                  let capabilities = source.capabilities else { throw MusicCoreError("请启用 MusicCore 和所选平台") }
+            return (.musicCore, capabilities)
+        }
+        #endif
+        let (runtime, capabilities) = try await runtime(for: id)
+        return (.script(runtime), capabilities)
+    }
+
+    // MARK: - Runtimes''')
+replace(store, "            let data = try JSONEncoder().encode(sources)",
+        "            let data = try JSONEncoder().encode(sources.filter { !$0.isMusicCore })")
+
+# The standard source list, playback and download picker use one shared dispatch.
+audio = base + "CustomAudioSource.swift"
+replace(audio, "        var runtime: LXScriptRuntime?", "        var backend: CustomSourceBackend?")
+replace(audio, "        let loaded: [String: Result<(LXScriptRuntime, LXScriptRuntime.Capabilities), Error>]", 
+        "        let loaded: [String: Result<(CustomSourceBackend, LXScriptRuntime.Capabilities), Error>]")
+replace(audio, "of: (String, Result<(LXScriptRuntime, LXScriptRuntime.Capabilities), Error>).self)",
+        "of: (String, Result<(CustomSourceBackend, LXScriptRuntime.Capabilities), Error>).self)")
+replace(audio, "try await store.runtime(for: id)", "try await store.backend(for: id)")
+replace(audio, "var loaded: [String: Result<(LXScriptRuntime, LXScriptRuntime.Capabilities), Error>]",
+        "var loaded: [String: Result<(CustomSourceBackend, LXScriptRuntime.Capabilities), Error>]")
+replace(audio, ".success(let (runtime, capabilities))?", ".success(let (backend, capabilities))?")
+replace(audio, "                state.runtime = runtime", "                state.backend = backend")
+replace(audio, '''                if state.info == nil {
+                    guard let info = try await musicInfo(platform: platform, query: query) else {
+                        throw AudioSourceMiss.noMatch
+                    }
+                    state.info = info
+                }
+                guard let runtime = state.runtime, let info = state.info else { break }
+                let result = try await ask(pin, info: info, runtime: runtime, query: query).stream''', '''                guard let backend = state.backend else { break }
+                if case .script = backend, state.info == nil {
+                    guard let info = try await musicInfo(platform: platform, query: query) else {
+                        throw AudioSourceMiss.noMatch
+                    }
+                    state.info = info
+                }
+                let result = try await ask(pin, backend: backend, query: query, scriptInfo: state.info).stream''')
+replace(audio, '''    static func ask(_ pin: CustomSourcePin, info: [String: Any], runtime: LXScriptRuntime,
+                    query: AudioSourceQuery) async throws -> CustomSourceResults.Found {''', '''    static func ask(_ pin: CustomSourcePin, backend: CustomSourceBackend, query: AudioSourceQuery,
+                    scriptInfo: [String: Any]? = nil) async throws -> CustomSourceResults.Found {''')
+replace(audio, '''                let address = try await runtime.musicURL(platform: pin.platform, quality: pin.token, musicInfo: info)
+                var found = try await checked(address, durationMS: durationMS, token: pin.token)''', '''                var found: CustomSourceResults.Found
+                switch backend {
+                case .script(let runtime):
+                    let info: [String: Any]
+                    if let scriptInfo { info = scriptInfo }
+                    else if let value = try await musicInfo(platform: pin.platform, query: query) { info = value }
+                    else { throw AudioSourceMiss.noMatch }
+                    let address = try await runtime.musicURL(platform: pin.platform, quality: pin.token, musicInfo: info)
+                    found = try await checked(address, durationMS: durationMS, token: pin.token)
+                #if os(iOS)
+                case .musicCore:
+                    found = try await MusicCoreSource.ask(pin, query: query)
+                #endif
+                }''')
+replace(audio, '''                    CustomSourceStats.shared.note(pin.sourceID, platform: pin.platform, token: pin.token, found: false)''',
+        '''                    if case .script = backend {
+                        CustomSourceStats.shared.note(pin.sourceID, platform: pin.platform, token: pin.token, found: false)
+                    }''')
+replace(audio, '''        let order = (own.map { [$0] } ?? []) + searchablePlatforms.filter { $0 != own }
+        return order.filter { declared[$0] != nil }''', '''        var order = (own.map { [$0] } ?? []) + searchablePlatforms.filter { $0 != own }
+        #if os(iOS)
+        if origin.rawValue == "bilibili" { order.insert("bi", at: 0) }
+        else { order.append("bi") }
+        #endif
+        return order.filter { declared[$0] != nil }''')
+
+results = base + "CustomSourceResults.swift"
+replace(results, "        var elapsed: TimeInterval\n    }", '''        var elapsed: TimeInterval
+        #if os(iOS)
+        var musicCore: MusicCoreOffer? = nil
+        #endif
+    }''')
+replace(results, "        record.lastAccess = now", '''        #if os(iOS)
+        if case .found(let found) = record.outcome,
+           let offer = found.musicCore, !MusicCoreSource.isFresh(offer) {
+            records[key] = nil
+            return nil
+        }
+        #endif
+        record.lastAccess = now''')
+replace(results, "    private func trim(now: Date) {", '''    #if os(iOS)
+    func clear(sourceID: String, platform: String) {
+        records = records.filter { $0.key.sourceID != sourceID || $0.key.platform != platform }
+        unplayable = unplayable.filter { $0.key.sourceID != sourceID || $0.key.platform != platform }
+        chosen = chosen.filter { $0.value.pin.sourceID != sourceID || $0.value.pin.platform != platform }
+        revision &+= 1
+    }
+    #endif
+
+    private func trim(now: Date) {''')
+
+picker = "Core/Storage/DownloadSourceSearch.swift"
+replace(picker, '''        case "mg": return String(localized: "咪咕音乐")''',
+        '''        case "mg": return String(localized: "咪咕音乐")
+        case "bi": return String(localized: "哔哩哔哩")''')
+replace(picker, '''                    Platform(code: code, rows: Self.tokens(declared: capabilities[code] ?? []).map { token in''',
+        '''                    #if os(iOS)
+                    var nativeFiles = Set<String>()
+                    #endif
+                    return Platform(code: code, rows: Self.tokens(declared: capabilities[code] ?? []).compactMap { token in''')
+replace(picker, '''                        } else if let outcome = results.outcome(query, pin) {
+                            row.result''', '''                        } else if let outcome = results.outcome(query, pin) {
+                            #if os(iOS)
+                            if case .found(let file) = outcome, let fingerprint = file.musicCore?.fingerprint,
+                               !nativeFiles.insert(fingerprint).inserted { return nil }
+                            #endif
+                            row.result''')
+replace(picker, "                _ = try await store.runtime(for: sourceID)", "                _ = try await store.backend(for: sourceID)")
+replace(picker, '''            let (runtime, _) = try await store.runtime(for: pin.sourceID)
+            guard let info = try await CustomAudioSource.musicInfo(platform: pin.platform, query: query) else {
+                CustomSourceResults.shared.record(query, pin, .failed(String(localized: "未在该平台找到这首歌")))
+                return .notFound
+            }
+            let found = try await CustomAudioSource.ask(pin, info: info, runtime: runtime, query: query)
+            return found.reached ? .found : .failed''', '''            let (backend, _) = try await store.backend(for: pin.sourceID)
+            let found = try await CustomAudioSource.ask(pin, backend: backend, query: query)
+            return found.reached ? .found : .failed
+        } catch AudioSourceMiss.noMatch {
+            CustomSourceResults.shared.record(query, pin, .failed(String(localized: "未在该平台找到这首歌")))
+            return .notFound''')
+replace(picker, '''        let query = AudioSourceQuery(track: track)
+        var stream: AudioSourceStream''', '''        #if os(iOS)
+        if pin.sourceID == MusicCoreSource.id, let site = MusicCoreSite(code: pin.platform) {
+            _ = try await MusicCoreAccounts.shared.requestVersion(site)
+        }
+        #endif
+        let query = AudioSourceQuery(track: track)
+        var stream: AudioSourceStream''')
+replace(picker, '''            let (runtime, _) = try await CustomSourceStore.shared.runtime(for: pin.sourceID)
+            guard let info = try await musicInfo(platform: pin.platform, query: query) else { throw AudioSourceMiss.noMatch }
+            stream = try await ask(pin, info: info, runtime: runtime, query: query).stream''',
+        '''            let (backend, _) = try await CustomSourceStore.shared.backend(for: pin.sourceID)
+            stream = try await ask(pin, backend: backend, query: query).stream''')
+
+# Keep Coda's standard custom-source screen. Only the MusicCore row opens its own settings.
+screen = "Features/Pages/CustomSourcesSection.swift"
+replace(screen, "    @Published var pendingDeletion: CustomSource?", '''    @Published var pendingDeletion: CustomSource?
+    #if os(iOS)
+    @Published var showsMusicCore = false
+    #endif''')
+replace(screen, '''            ForEach(store.sources) { source in
+                row(source)
+            }''', '''            ForEach(store.sources) { source in
+                #if os(iOS)
+                if source.isMusicCore {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Toggle(isOn: Binding(get: { source.isEnabled }, set: { store.setEnabled(source.id, $0) })) {
+                            Label("MusicCore", systemImage: "waveform")
+                        }
+                        Button { presentation.showsMusicCore = true } label: {
+                            actionLabel("平台开关和扫码登录", systemImage: "person.badge.key")
+                        }
+                        .buttonStyle(.borderless)
+                        .font(.subheadline)
+                    }
+                    .deleteDisabled(true)
+                } else {
+                    row(source)
+                }
+                #else
+                row(source)
+                #endif
+            }''')
+replace(screen, "            if store.hasEnabledSources {", "            if store.enabledSources.contains(where: { !$0.isMusicCore }) {")
+replace(screen, '''struct CustomSourcesPresenter: ViewModifier {
+    @ObservedObject var presentation: CustomSourcesPresentation''', '''struct CustomSourcesPresenter: ViewModifier {
+    @ObservedObject var presentation: CustomSourcesPresentation
+    #if os(iOS)
+    @StateObject private var musicCoreSession = MusicCoreSettingsSession()
+    #endif''')
+replace(screen, '''        content
+            .alert("在线导入"''', '''        content
+            #if os(iOS)
+            .sheet(isPresented: $presentation.showsMusicCore, onDismiss: { musicCoreSession.stop() }) {
+                MusicCoreSettings(session: musicCoreSession)
+            }
+            #endif
+            .alert("在线导入"''')
+
+# The player's networking still opens URLs itself. Supply public headers only
+# for a validated MusicCore address returned by the source.
+remote = "Core/Player/Streaming/Playback/Audio Source/RemoteAudioSource.swift"
+replace(remote, '''            self.url = url
+            additionalRequestHeaders = httpHeaders''',
+        '''            self.url = url
+            #if os(iOS)
+            let native = MusicCoreSource.playbackHeaders(url)
+            additionalRequestHeaders = httpHeaders.merging(native) { _, validated in validated }
+            #else
+            additionalRequestHeaders = httpHeaders
+            #endif''')
+
+exec(compile((overlay / "downloads.py").read_text(), "downloads.py", "exec"))
+print("Applied MusicCore inside the existing Coda custom source flow.")
