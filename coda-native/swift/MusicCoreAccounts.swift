@@ -95,6 +95,16 @@ final class MusicCoreAccounts: ObservableObject {
         return fields
     }
 
+    func saveNetease(_ confirmed: PlatformQRLogin.Confirmed) throws {
+        guard let token = confirmed.credentials["MUSIC_U"],
+              !token.isEmpty, token.utf8.count <= 8192,
+              token.utf8.allSatisfy({ (33...126).contains($0) && ![34, 44, 59, 92].contains($0) }) else {
+            throw MusicCoreError("网易云插件未返回有效登录凭据，请检查插件版本")
+        }
+        let data = try JSONEncoder().encode(["music_u": token])
+        try persist(.netease, raw: String(decoding: data, as: UTF8.self))
+    }
+
     func saveSoda(_ confirmed: PlatformQRLogin.Confirmed, plugin: String) throws {
         var fields = confirmed.credentials.filter { ["sessionid", "userid", "cookie"].contains($0.key) }
         fields["plugin"] = plugin
@@ -185,6 +195,8 @@ final class MusicCoreQRLogin: ObservableObject {
             case "noSession": throw MusicCoreError("网易云已确认扫码，但未返回有效登录凭据，请重新扫码")
             case let state where state.hasPrefix("qrRetry:"):
                 status = "网易云状态码 \(state.dropFirst(8))，正在重试，请保留二维码"
+            case "qrStopped:-462":
+                throw MusicCoreError("网易云提示网络环境存在风险（-462），已停止查询。可返回选择「插件登录」，按平台提示完成验证。")
             case "qrStopped:429":
                 throw MusicCoreError("网易云请求过于频繁（429），请稍后再试")
             case let state where state.hasPrefix("qrStopped:"):
@@ -211,25 +223,35 @@ final class MusicCoreQRLogin: ObservableObject {
 
 @MainActor
 final class MusicCoreSettingsSession: ObservableObject {
-    let sodaSession = PlatformLoginSession()
-    @Published private(set) var sodaLogin: PlatformQRLogin?
+    let pluginSession = PlatformLoginSession()
+    @Published private(set) var pluginLogin: PlatformQRLogin?
 
-    func beginSoda() throws {
+    private(set) var pluginTitle = ""
+
+    func beginPlugin(_ site: MusicCoreSite) throws {
         stop()
-        guard MusicProvider.qishui.isAvailable else {
-            throw MusicCoreError("请先在 Coda 设置的插件页面安装并启用汽水音乐插件")
+        guard site == .netease || site == .soda else { throw CancellationError() }
+        let provider: MusicProvider = site == .netease ? .netease : .qishui
+        guard provider.isAvailable else {
+            throw MusicCoreError("请先在 Coda 设置的插件页面安装并启用" + site.name + "插件")
         }
-        sodaSession.select(.qishui)
-        let page = sodaSession.login(for: .qishui)
+        let plugin = site == .soda ? (try MusicCoreSoda.loginIdentity()) : ""
+        pluginSession.select(provider)
+        let page = pluginSession.login(for: provider)
         guard page is ScriptQRLogin else {
-            sodaSession.end()
-            throw MusicCoreError("当前汽水插件没有提供登录方式，请更新插件")
+            pluginSession.end()
+            throw MusicCoreError("当前插件没有提供登录方式，请更新插件")
         }
-        let plugin = try MusicCoreSoda.loginIdentity()
-        sodaSession.musicCoreSave = { confirmed in
-            try MusicCoreAccounts.shared.saveSoda(confirmed, plugin: plugin)
+        pluginSession.musicCoreSave = { actual, confirmed in
+            guard actual == provider else { throw CancellationError() }
+            if site == .netease {
+                try MusicCoreAccounts.shared.saveNetease(confirmed)
+            } else {
+                try MusicCoreAccounts.shared.saveSoda(confirmed, plugin: plugin)
+            }
         }
-        sodaLogin = page
+        pluginTitle = site.name
+        pluginLogin = page
     }
 
     @Published private(set) var login: MusicCoreQRLogin?
@@ -258,9 +280,10 @@ final class MusicCoreSettingsSession: ObservableObject {
     }
 
     func stop() {
-        if sodaLogin != nil {
-            sodaSession.end()
-            sodaLogin = nil
+        if pluginLogin != nil {
+            pluginSession.end()
+            pluginSession.musicCoreSave = nil
+            pluginLogin = nil
         }
         task?.cancel()
         task = nil
@@ -279,15 +302,15 @@ struct MusicCoreSettings: View {
     var body: some View {
         NavigationStack {
             Group {
-                if let page = session.sodaLogin {
+                if let page = session.pluginLogin {
                     ScrollView {
-                        PlatformLoginSheet(addsAccount: false, session: session.sodaSession, login: page)
+                        PlatformLoginSheet(addsAccount: false, session: session.pluginSession, login: page)
                             .padding(.vertical)
                     }
-                    .onReceive(session.sodaSession.$isFinished) { finished in
+                    .onReceive(session.pluginSession.$isFinished) { finished in
                         if finished {
                             Task { @MainActor in
-                                if session.sodaLogin === page { session.stop() }
+                                if session.pluginLogin === page { session.stop() }
                             }
                         }
                     }
@@ -298,16 +321,16 @@ struct MusicCoreSettings: View {
                         Section {
                             ForEach(MusicCoreSite.allCases) { site in platform(site) }
                         } footer: {
-                            Text("平台开关只用于 MusicCore 匹配音频。汽水登录由已安装的汽水插件提供。MusicCore 登录凭证仅保存在本机钥匙串。")
+                            Text("平台开关只用于 MusicCore 匹配音频。汽水登录和网易云的「插件登录」由已安装的对应插件提供，不会切换 Coda 主账号。MusicCore 登录凭证仅保存在本机钥匙串。")
                         }
                     }
                 }
             }
-            .navigationTitle(session.sodaLogin != nil ? "汽水音乐" : (session.login?.site.loginApp ?? "MusicCore"))
+            .navigationTitle(session.pluginLogin != nil ? session.pluginTitle : (session.login?.site.loginApp ?? "MusicCore"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    if session.login != nil || session.sodaLogin != nil {
+                    if session.login != nil || session.pluginLogin != nil {
                         Button("返回") { session.stop() }
                     } else {
                         Button("完成") { dismiss() }
@@ -334,10 +357,15 @@ struct MusicCoreSettings: View {
                 HStack(spacing: 16) {
                     if site == .soda {
                         Button(accounts.saved.contains(site) ? "重新登录" : "登录汽水音乐") {
-                            do { try session.beginSoda() } catch { self.error = error.localizedDescription }
+                            do { try session.beginPlugin(site) } catch { self.error = error.localizedDescription }
                         }
                     } else {
                         Button(accounts.saved.contains(site) ? "重新扫码" : "扫码登录") { session.begin(site) }
+                    }
+                    if site == .netease {
+                        Button("插件登录") {
+                            do { try session.beginPlugin(site) } catch { self.error = error.localizedDescription }
+                        }
                     }
                     if accounts.saved.contains(site) || accounts.failed.contains(site) {
                         Button("退出本机", role: .destructive) {

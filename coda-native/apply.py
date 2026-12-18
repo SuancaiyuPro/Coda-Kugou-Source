@@ -365,14 +365,14 @@ replace("Features/Player/PlaybackSourcePicker.swift", "DownloadSourceSearch(trac
 # for the session created from MusicCore settings.
 loginFile = "Features/Shared/PlatformLoginSession.swift"
 replace(loginFile, "    private var attempt: Attempt?", """    #if os(iOS)
-    var musicCoreSave: ((PlatformQRLogin.Confirmed) throws -> Void)?
+    var musicCoreSave: ((MusicProvider, PlatformQRLogin.Confirmed) throws -> Void)?
     #endif
     private var attempt: Attempt?""")
 replace(loginFile, "            if addsAccount {", """            #if os(iOS)
             if let musicCoreSave {
                 try Task.checkCancellation()
-                guard provider == .qishui, attempt?.login === login else { throw CancellationError() }
-                try musicCoreSave(confirmed)
+                guard attempt?.provider == provider, attempt?.login === login else { throw CancellationError() }
+                try musicCoreSave(provider, confirmed)
                 isFinished = true
                 return
             }
