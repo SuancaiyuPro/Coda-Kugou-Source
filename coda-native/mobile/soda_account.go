@@ -41,6 +41,7 @@ func SodaAccountOffer(raw,auth string, fullMS, mediaMS, epoch int64)(out string)
     active.RLock()
     defer active.RUnlock()
     if active.epochs["soda"]!=epoch{return fail("expired")}
+    r.info.Size=r.Size
     r.owner="soda"
     return encode(publish(r))
 }

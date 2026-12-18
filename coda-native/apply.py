@@ -390,3 +390,11 @@ replace(picker, "let found = try await CustomAudioSource.ask(pin, backend: backe
         "let found = try await CustomAudioSource.ask(pin, backend: backend, query: query, forDownload: allowsDownloadOnly)")
 replace(download, "CustomAudioSource.ask(pin, backend: .musicCore, query: query)",
         "CustomAudioSource.ask(pin, backend: .musicCore, query: query, forDownload: true)")
+
+# A web-only failure during playback must not suppress the later download
+# account lookup for the duration of the shared failure cache.
+replace(audio, "                    CustomSourceResults.shared.record(query, pin, .failed(reason))",
+        """                    #if os(iOS)
+                    if !forDownload && pin.sourceID == MusicCoreSource.id && pin.platform == "qs" { return }
+                    #endif
+                    CustomSourceResults.shared.record(query, pin, .failed(reason))""")

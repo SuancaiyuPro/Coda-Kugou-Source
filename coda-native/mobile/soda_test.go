@@ -110,7 +110,7 @@ func TestSodaAccountOffer(t *testing.T) {
     o:=ask(url,20000)
     if o.Status!="ok" || !o.DownloadOnly || Stream(o.Ticket)!="" {t.Fatal(o.Status)}
     dir:=t.TempDir()
-    if Begin(o.Ticket,dir)!="running" || final(t,o.Ticket).Status!="ok"{t.Fatal("download")}
+    if Begin(o.Ticket,dir)!="running"{t.Fatal("begin")}; if result:=final(t,o.Ticket);result.Status!="ok"{t.Fatal("download",result.Status)}
     Logout("soda")
     if OfferAvailable(o.Ticket) || ask(url,20000).Status!="expired" {t.Fatal("stale login")}
 }

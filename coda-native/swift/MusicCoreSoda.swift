@@ -45,8 +45,12 @@ enum MusicCoreSoda {
         var manifest = platform.manifest
         manifest.main = "source.js"
         manifest.secrets = []
+        // Intersect with installed permissions. Never let a remote signer
+        // receive account headers, even if the plugin normally permits it.
+        manifest.hosts = ["api.qishui.com", "beta-luna.douyin.com"].filter { platform.manifest.allows(host: $0) }
+        manifest.permissions = manifest.permissions?.filter { $0 == "net" }
         try script.write(to: dir.appendingPathComponent(manifest.main))
-        let runtime = PluginRuntime(manifest: manifest, directory: dir, dataDirectory: dir, legacyKeys: [])
+        let runtime = PluginRuntime(manifest: manifest, directory: dir, dataDirectory: dir, legacyKeys: [], protocolClasses: [SodaRejectHTTP.self])
         defer { runtime.stop() }
         let source = platform.source.id
         let level = tier == "high" ? "exhigh" : tier
@@ -60,6 +64,8 @@ enum MusicCoreSoda {
         } catch is CancellationError { throw CancellationError() }
         catch let error as PluginError where error.code == "auth-required" {
             throw MusicCoreError("汽水账号授权已失效，请在 MusicCore 中重新登录")
+        } catch let error as PluginError where error.code == "signer" {
+            throw MusicCoreError("汽水未返回完整音频，已禁用插件的第三方签名请求")
         } catch let error as PluginError where error.code == "no-stream" {
             throw MusicCoreError("汽水网页和账号均未返回可用的完整音频")
         } catch { throw MusicCoreError("汽水插件未能查询账号音频，请检查插件和登录状态") }
@@ -73,5 +79,15 @@ enum MusicCoreSoda {
         let auth = encryption?["key"]?.string ?? ""
         return try await MusicCoreSource.read { ProbeSodaAccountOffer(url, auth, duration, Int64(length), epoch) }
     }
+}
+
+private final class SodaRejectHTTP: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool {
+        guard let url = request.url else { return true }
+        return url.scheme?.lowercased() != "https" || (url.port ?? 443) != 443
+    }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() { client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL)) }
+    override func stopLoading() {}
 }
 #endif
