@@ -360,3 +360,21 @@ replace(picker, "        stream.pin = pin\n        await CustomSourceResults.sha
         await CustomSourceResults.shared.choose(query, pin)""")
 replace("Features/Player/PlaybackSourcePicker.swift", "DownloadSourceSearch(track: track)",
         "DownloadSourceSearch(track: track, allowsDownloadOnly: false)")
+
+# Use Coda's existing sign-in controls, with a separate destination only
+# for the session created from MusicCore settings.
+loginFile = "Features/Shared/PlatformLoginSession.swift"
+replace(loginFile, "    private var attempt: Attempt?", """    #if os(iOS)
+    var musicCoreSave: ((PlatformQRLogin.Confirmed) throws -> Void)?
+    #endif
+    private var attempt: Attempt?""")
+replace(loginFile, "            if addsAccount {", """            #if os(iOS)
+            if let musicCoreSave {
+                try Task.checkCancellation()
+                guard provider == .qishui, attempt?.login === login else { throw CancellationError() }
+                try musicCoreSave(confirmed)
+                isFinished = true
+                return
+            }
+            #endif
+            if addsAccount {""")

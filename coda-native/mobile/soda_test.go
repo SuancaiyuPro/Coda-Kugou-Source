@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: GPL-3.0-only
+package probe
+
+import (
+    "bytes"
+    "context"
+    "encoding/binary"
+    "encoding/json"
+    "net/http"
+    "net/http/httptest"
+    "os"
+    "path/filepath"
+    "testing"
+    "time"
+
+    "github.com/liuran001/MusicBot-Go/bot/platform"
+)
+
+func TestSodaAccount(t *testing.T) {
+    defer Logout("soda")
+    if RestoreAccount("soda", "{}") || RestoreAccount("soda", `{"sessionid":"badvalue; another=1"}`) {t.Fatal("accepted invalid session")}
+    if !RestoreAccount("soda", `{"sessionid":"fake-session-1234"}`) || active.clients["soda"]==nil {t.Fatal("restore")}
+    Logout("soda")
+    if active.clients["soda"]!=nil {t.Fatal("session retained")}
+}
+
+func TestSodaTransfer(t *testing.T) {
+    old:=cdn
+    defer func(){cdn=old; Logout("soda")}()
+    data:=make([]byte,600000)
+    binary.BigEndian.PutUint32(data,24)
+    copy(data[4:],"ftypM4A ")
+    binary.BigEndian.PutUint32(data[24:],120)
+    copy(data[28:],"moov")
+    copy(data[40:],"enca")
+    binary.BigEndian.PutUint32(data[64:],50)
+    copy(data[68:],"dfLa")
+    data[79]=34
+    binary.BigEndian.PutUint64(data[90:],uint64(96000)<<44|uint64(23)<<36)
+    binary.BigEndian.PutUint32(data[144:],uint32(len(data)-144))
+    copy(data[148:],"mdat")
+    cdn=responder(func(req *http.Request)(*http.Response,error){
+        if req.Header.Get("Cookie")!="" || req.Header.Get("X-Soda-Play-Auth")!="" {t.Error("private header forwarded")}
+        w:=httptest.NewRecorder()
+        http.ServeContent(w,req,"audio.mp4",time.Time{},bytes.NewReader(data))
+        return w.Result(),nil
+    })
+    url:="https://media.example.org/song"
+    info:=platform.DownloadInfo{URL:url,Size:int64(len(data)),Headers:map[string]string{"Cookie":"secret","X-Soda-Play-Auth":"test-only"}}
+    r,err:=inspectMedia(context.Background(),info,url,30,true)
+    if err!=nil {t.Fatal(err)}
+    r.owner="soda"
+    key:=publish(r).Ticket
+    out,_:=json.Marshal(r.offer)
+    if bytes.Contains(out,[]byte("test-only")) || Stream(key)!="" || SodaAuth(key)!="test-only" || !r.DownloadOnly || r.Quality!="hires" || r.Format!="m4a" {t.Fatal("offer")}
+    dir:=t.TempDir()
+    if Begin(key,dir)!="running" || final(t,key).Status!="ok" {t.Fatal("transfer")}
+    got,e:=os.ReadFile(filepath.Join(dir,key+".m4a"))
+    if e!=nil || !bytes.Equal(data,got) {t.Fatal("staging")}
+    Logout("soda")
+    if SodaAuth(key)!="" || OfferAvailable(key){t.Fatal("logout")}
+    delete(info.Headers,"X-Soda-Play-Auth")
+    if _,err:=sodaOffer(data,info.Size,30,info,url); reason(err)!="auth" {t.Fatal("missing permission")}
+    copy(data[40:],"mp4a")
+    copy(data[68:],"esds")
+    copy(data[300:],"enca")
+    a,err:=sodaOffer(data,info.Size,30,info,url)
+    if err!=nil || a.Quality=="hires" || a.Quality=="lossless" {t.Fatal("misclassified AAC")}
+}

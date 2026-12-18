@@ -58,6 +58,8 @@ type resolved struct {
     info platform.DownloadInfo
     link string
     expires time.Time
+    sodaMedia bool
+    sodaAuth string
     prefixBytes int
 }
 var cache = struct {
@@ -188,7 +190,12 @@ func bounds(resp *http.Response, offset, last int64)(total,n int64,err error) {
 }
 
 func checkLink(ctx context.Context,info platform.DownloadInfo,raw string,duration int64)(*resolved,error){
+    return inspectMedia(ctx,info,raw,duration,false)
+}
+
+func inspectMedia(ctx context.Context,info platform.DownloadInfo,raw string,duration int64,soda bool)(*resolved,error){
     end:=sampleSize-1
+    if soda {end=512*1024-1}
     if info.MaxChunkSize>0 && info.MaxChunkSize<=end {end=info.MaxChunkSize-1}
     resp,err:=request(ctx,info,raw,0,end)
     if err!=nil {return nil,err}
@@ -202,6 +209,7 @@ func checkLink(ctx context.Context,info platform.DownloadInfo,raw string,duratio
     if size>0 && duration>40 && size*8/duration<18000 {return nil,issue("preview")}
     header,err:=io.ReadAll(io.LimitReader(resp.Body,end+1))
     if err!=nil || (count>=0 && int64(len(header))!=min(count,end+1)) {return nil,issue("size")}
+    if soda {return sodaOffer(header,size,duration,info,raw)}
     o,err:=describe(header,size,duration,info)
     if err!=nil{return nil,err}
     exp:=time.Now().Add(12*time.Minute)
@@ -258,7 +266,9 @@ func Inspect(name,id,level string,seconds int64)(out string){
             seen[raw]=true
             var res *resolved
             var e error
-            if info.Downloader != nil {
+            if name=="soda" && info.Downloader!=nil {
+                res,e=inspectMedia(ctx,*info,raw,seconds,true)
+            } else if info.Downloader != nil {
                 if name != "kuwo" || !strings.EqualFold(info.Format, "flac") { return fail("protected") }
                 res,e=checkKuwoFLAC(ctx,*info,raw,seconds)
             } else {

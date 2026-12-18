@@ -25,7 +25,7 @@ final class MusicCoreAccounts: ObservableObject {
     }
 
     private func restore(_ site: MusicCoreSite) {
-        guard site.supportsQR, !restored.contains(site) else { return }
+        guard site.supportsQR || site == .soda, !restored.contains(site) else { return }
         var query = key(site)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -79,6 +79,20 @@ final class MusicCoreAccounts: ObservableObject {
         guard !raw.isEmpty, raw.utf8.count <= 65_536 else {
             throw MusicCoreError("扫码未完成，请刷新二维码")
         }
+        try persist(site, raw: raw)
+    }
+
+    func saveSoda(_ confirmed: PlatformQRLogin.Confirmed) throws {
+        guard let id = confirmed.credentials["sessionid"], (8...512).contains(id.utf8.count),
+              id.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0)
+                  || (97...122).contains($0) || [45, 95, 46, 61].contains($0) }),
+              let raw = String(data: try JSONEncoder().encode(["sessionid": id]), encoding: .utf8) else {
+            throw MusicCoreError("汽水插件未返回可用登录信息，请检查插件版本")
+        }
+        try persist(.soda, raw: raw)
+    }
+
+    private func persist(_ site: MusicCoreSite, raw: String) throws {
         let query = key(site)
         let attributes: [String: Any] = [
             kSecValueData as String: Data(raw.utf8),
@@ -114,7 +128,7 @@ final class MusicCoreAccounts: ObservableObject {
     func status(_ site: MusicCoreSite) -> String {
         if failed.contains(site) { return "请重新扫码" }
         if saved.contains(site) { return "已保存登录" }
-        return site.supportsQR ? "未登录" : "游客模式"
+        return (site.supportsQR || site == .soda) ? "未登录" : "游客模式"
     }
 }
 
@@ -173,6 +187,26 @@ final class MusicCoreQRLogin: ObservableObject {
 
 @MainActor
 final class MusicCoreSettingsSession: ObservableObject {
+    let sodaSession = PlatformLoginSession()
+    @Published private(set) var sodaLogin: PlatformQRLogin?
+
+    func beginSoda() throws {
+        stop()
+        guard MusicProvider.qishui.isAvailable else {
+            throw MusicCoreError("请先在 Coda 设置的插件页面安装并启用汽水音乐插件")
+        }
+        sodaSession.select(.qishui)
+        let page = sodaSession.login(for: .qishui)
+        guard page is ScriptQRLogin else {
+            sodaSession.end()
+            throw MusicCoreError("当前汽水插件没有提供登录方式，请更新插件")
+        }
+        sodaSession.musicCoreSave = { confirmed in
+            try MusicCoreAccounts.shared.saveSoda(confirmed)
+        }
+        sodaLogin = page
+    }
+
     @Published private(set) var login: MusicCoreQRLogin?
     @Published private(set) var running = false
     private var task: Task<Void, Never>?
@@ -199,6 +233,10 @@ final class MusicCoreSettingsSession: ObservableObject {
     }
 
     func stop() {
+        if sodaLogin != nil {
+            sodaSession.end()
+            sodaLogin = nil
+        }
         task?.cancel()
         task = nil
         login?.cancel()
@@ -216,23 +254,35 @@ struct MusicCoreSettings: View {
     var body: some View {
         NavigationStack {
             Group {
-                if let login = session.login {
+                if let page = session.sodaLogin {
+                    ScrollView {
+                        PlatformLoginSheet(addsAccount: false, session: session.sodaSession, login: page)
+                            .padding(.vertical)
+                    }
+                    .onReceive(session.sodaSession.$isFinished) { finished in
+                        if finished {
+                            Task { @MainActor in
+                                if session.sodaLogin === page { session.stop() }
+                            }
+                        }
+                    }
+                } else if let login = session.login {
                     MusicCoreQRView(login: login, running: session.running) { session.begin(login.site) }
                 } else {
                     Form {
                         Section {
                             ForEach(MusicCoreSite.allCases) { site in platform(site) }
                         } footer: {
-                            Text("平台开关只用于 MusicCore 匹配音频。扫码确认后，凭证仅保存在本机钥匙串。")
+                            Text("平台开关只用于 MusicCore 匹配音频。汽水登录由已安装的汽水插件提供。MusicCore 登录凭证仅保存在本机钥匙串。")
                         }
                     }
                 }
             }
-            .navigationTitle(session.login?.site.loginApp ?? "MusicCore")
+            .navigationTitle(session.sodaLogin != nil ? "汽水音乐" : (session.login?.site.loginApp ?? "MusicCore"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    if session.login != nil {
+                    if session.login != nil || session.sodaLogin != nil {
                         Button("返回") { session.stop() }
                     } else {
                         Button("完成") { dismiss() }
@@ -255,9 +305,15 @@ struct MusicCoreSettings: View {
                     Text(accounts.status(site)).font(.caption).foregroundStyle(.secondary)
                 }
             }
-            if site.supportsQR {
+            if site.supportsQR || site == .soda {
                 HStack(spacing: 16) {
-                    Button(accounts.saved.contains(site) ? "重新扫码" : "扫码登录") { session.begin(site) }
+                    if site == .soda {
+                        Button(accounts.saved.contains(site) ? "重新登录" : "登录汽水音乐") {
+                            do { try session.beginSoda() } catch { self.error = error.localizedDescription }
+                        }
+                    } else {
+                        Button(accounts.saved.contains(site) ? "重新扫码" : "扫码登录") { session.begin(site) }
+                    }
                     if accounts.saved.contains(site) || accounts.failed.contains(site) {
                         Button("退出本机", role: .destructive) {
                             do { try accounts.logout(site) } catch { self.error = error.localizedDescription }

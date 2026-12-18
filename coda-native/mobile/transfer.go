@@ -91,7 +91,7 @@ func (s *output) Write(p []byte)(int,error){
 }
 
 func save(ctx context.Context,r *resolved,path string,j *job) error {
-    if r.DownloadOnly {
+    if r.DownloadOnly && !r.sodaMedia {
         return saveKuwoFLAC(ctx,r,path,j)
     }
     file,e:=os.OpenFile(path,os.O_CREATE|os.O_EXCL|os.O_WRONLY,0600)
