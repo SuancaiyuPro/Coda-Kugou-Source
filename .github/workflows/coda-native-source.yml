@@ -1,0 +1,66 @@
+name: Coda iOS with MusicCore custom source
+on:
+  push:
+    branches: [ios-coda-native-custom-source]
+    paths:
+      - 'coda-native/**'
+      - '.github/workflows/coda-native-source.yml'
+permissions:
+  contents: read
+concurrency:
+  group: coda-native-custom-source
+  cancel-in-progress: true
+jobs:
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      CODA_REV: 1e8deb626ff2b2d270bd967a2a9e1c8f674b8c4c
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Get the pinned Coda code
+        run: |
+          if test -d /Applications/Xcode_26.3.app; then
+            echo 'DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer' >> "$GITHUB_ENV"
+          fi
+          mkdir -p dist
+          git init -q source
+          git -C source fetch --depth=1 --no-tags https://github.com/Wow-CaiCai/Coda.git "$CODA_REV"
+          git -C source checkout -q --detach FETCH_HEAD
+          test "$(git -C source rev-parse HEAD)" = "$CODA_REV"
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+          cache: true
+          cache-dependency-path: 'coda-native/mobile/*.go'
+      - uses: actions/cache@v5
+        id: framework
+        with:
+          path: |
+            source/MusicCore.xcframework
+            dist/GoTests.txt
+            dist/MusicBot-LICENSE.txt
+          key: musiccore-v1-xcode26.3-${{ runner.arch }}-${{ hashFiles('coda-native/mobile/*.go','coda-native/kugou/*.go','coda-native/build-core.sh') }}
+      - name: Build and test MusicBot-Go for iOS
+        if: steps.framework.outputs.cache-hit != 'true'
+        run: bash coda-native/build-core.sh
+      - name: Build Coda for iPhone and iPad
+        if: hashFiles('coda-native/apply.py') != ''
+        run: bash coda-native/build-app.sh
+      - uses: actions/upload-artifact@v6
+        if: always() && hashFiles('dist/*.ipa') != ''
+        with:
+          name: Coda-MusicCore-Device
+          path: dist/*.ipa
+          retention-days: 14
+      - uses: actions/upload-artifact@v6
+        if: always() && hashFiles('dist/GoTests.txt') != ''
+        with:
+          name: Coda-MusicCore-Checks
+          path: |
+            dist/GoTests.txt
+            dist/diagnostics.txt
+          if-no-files-found: warn
+          retention-days: 14
