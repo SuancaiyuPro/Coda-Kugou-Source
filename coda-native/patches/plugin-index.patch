@@ -1,0 +1,100 @@
+diff --git a/Sources/Coda/Features/Pages/Plugins/PluginsView.swift b/Sources/Coda/Features/Pages/Plugins/PluginsView.swift
+index bb1b1e4..426f8bd 100644
+--- a/Sources/Coda/Features/Pages/Plugins/PluginsView.swift
++++ b/Sources/Coda/Features/Pages/Plugins/PluginsView.swift
+@@ -658,6 +658,41 @@ struct PluginDetailView: View {
+ 
+ /// User-added plugin indexes: JSON lists of plugins at an https address.
+ struct PluginIndexesView: View {
++    private static let musicCoreURLs = [
++        "https://cdn.jsdelivr.net/gh/meizijiu-18/coda-plugins@main/index.json",
++        "https://raw.githubusercontent.com/meizijiu-18/coda-plugins/main/index.json"
++    ]
++    @AppStorage("musiccore.meiziIndexOffered.v1") private var indexOffered = false
++    @State private var loadingDefault = false
++    @State private var defaultFailed = false
++
++    private var hasDefault: Bool {
++        manager.indexes.contains { Self.musicCoreURLs.contains($0.url) }
++    }
++
++    @MainActor
++    private func loadDefault() async {
++        guard !loadingDefault else { return }
++        loadingDefault = true
++        defaultFailed = false
++        defer { loadingDefault = false }
++        await manager.bootstrap()
++        for address in Self.musicCoreURLs {
++            guard !Task.isCancelled else { return }
++            if hasDefault { indexOffered = true; return }
++            do {
++                try await manager.addIndex(address)
++                indexOffered = true
++                return
++            } catch is CancellationError {
++                return
++            } catch {
++                continue
++            }
++        }
++        if !Task.isCancelled { defaultFailed = true }
++    }
++
+     @ObservedObject var flow: PluginInstallFlow
+     @ObservedObject private var manager = PluginManager.shared
+     @State private var showsAdd = false
+@@ -668,7 +703,18 @@ struct PluginIndexesView: View {
+     var body: some View {
+         Form {
+             Group {
+-                if manager.indexes.isEmpty {
++                if loadingDefault {
++                    Section { ProgressView("正在加载内置插件源…") }
++                } else if !hasDefault && (indexOffered || defaultFailed) {
++                    Section {
++                        Button(defaultFailed ? "重试加载内置插件源" : "恢复内置插件源") {
++                            Task { await loadDefault() }
++                        }
++                    } footer: {
++                        Text("meizi 的 Coda 插件源 · meizijiu-18/coda-plugins")
++                    }
++                }
++                if manager.indexes.isEmpty && !loadingDefault && !defaultFailed && !indexOffered {
+                     Section {
+                         Text("尚未添加插件源").foregroundStyle(.secondary)
+                     }
+@@ -692,8 +738,14 @@ struct PluginIndexesView: View {
+                     } header: {
+                         HStack {
+                             Text(index.name)
++                            if Self.musicCoreURLs.contains(index.url) {
++                                Text("内置").font(.caption).foregroundStyle(.secondary)
++                            }
+                             Spacer()
+-                            Button("移除") { manager.removeIndex(index.url) }
++                            Button("移除") {
++                                if Self.musicCoreURLs.contains(index.url) { indexOffered = true }
++                                manager.removeIndex(index.url)
++                            }
+                                 .buttonStyle(.borderless)
+                                 .font(Theme.Typography.caption)
+                         }
+@@ -715,10 +767,16 @@ struct PluginIndexesView: View {
+         }
+         .pageFormStyle()
+         .navigationTitle("插件源")
++        .task {
++            if !indexOffered { await loadDefault() }
++        }
+         #if os(iOS)
+         .navigationBarTitleDisplayMode(.inline)
+         #endif
+-        .refreshable { await manager.refreshIndexes() }
++        .refreshable {
++            await manager.refreshIndexes()
++            if !indexOffered && !hasDefault { await loadDefault() }
++        }
+         .alert("添加插件源", isPresented: $showsAdd) {
+             TextField("https://…/index.json", text: $address)
+                 #if os(iOS)

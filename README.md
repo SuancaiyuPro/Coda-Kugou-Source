@@ -4,6 +4,10 @@
 
 **当前版本 0.3.18（48）** · iOS / iPadOS 16.0 及以上 · arm64 真机 · 未签名 IPA
 
+## 模块化重构分支
+
+本分支用于长期维护，基于 0.3.18 的应用代码。当前默认分支和已发布的 CI 包仍作为回退点。完整上游通过 [Git 子模块](.gitmodules) 固定，功能清单和接入补丁见 [开发说明](coda-native/ARCHITECTURE.md)。
+
 ## 安装与首次下载
 
 1. 打开 [GitHub Actions 构建记录](https://github.com/SuancaiyuPro/Coda-Kugou-Source/actions/workflows/coda-native-source.yml)，进入最近一次成功的构建，下载 `Coda-MusicCore-Device`。解压后给 IPA 签名，再安装到设备。
@@ -36,7 +40,7 @@ MusicCore 的登录凭据保存在本机钥匙串，独立于 Coda 主账号。�
 
 ## 开发与构建
 
-主分支为 `ios-coda-native-custom-source`。本仓库维护对上游 Coda 的增量修改，构建时拉取固定版本的源码。
+默认分支为 `ios-coda-native-custom-source`，重构分支为 `refactor/coda-modular`。本仓库维护对上游 Coda 的增量修改，构建时拉取固定版本的源码。
 
 | 位置 | 用途 |
 | --- | --- |
@@ -46,7 +50,7 @@ MusicCore 的登录凭据保存在本机钥匙串，独立于 Coda 主账号。�
 | [build-core.sh](coda-native/build-core.sh) | 构建 MusicCore.xcframework 并运行 Go 测试 |
 | [build-app.sh](coda-native/build-app.sh) | 运行 Swift 测试、编译应用并打包未签名 IPA |
 
-[构建工作流](.github/workflows/coda-native-source.yml)使用 macOS 26 和 Go 1.26.x。向主分支推送 `coda-native/` 下的修改或更新工作流本身会触发构建。仅修改 README 不会重新打包。构建产物保留 14 天，`Coda-MusicCore-Checks` 包含测试记录和构建诊断信息。真实账号登录和下载仍需实机验证。
+[构建工作流](.github/workflows/coda-native-source.yml)使用 macOS 26 和 Go 1.26.x。向默认分支或重构分支推送 `coda-native/` 下的修改或更新工作流本身会触发构建。仅修改 README 不会重新打包。构建产物保留 14 天，`Coda-MusicCore-Checks` 包含测试记录和构建诊断信息。真实账号登录和下载仍需实机验证。
 
 固定上游版本为 [Coda · 1e8deb6](https://github.com/Wow-CaiCai/Coda/commit/1e8deb626ff2b2d270bd967a2a9e1c8f674b8c4c) 和 [MusicBot-Go · 05df3b4](https://github.com/liuran001/MusicBot-Go/commit/05df3b4755595b52a07d4e4b4a99af12dae51718)。
 

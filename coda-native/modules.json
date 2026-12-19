@@ -1,0 +1,36 @@
+[
+  {
+    "name": "integration",
+    "patch": "patches/integration.patch",
+    "swift": [
+      "swift/MusicCoreSource.swift",
+      "swift/MusicCoreProbePool.swift"
+    ]
+  },
+  {
+    "name": "playback",
+    "patch": "patches/playback.patch"
+  },
+  {
+    "name": "downloads",
+    "patch": "patches/downloads.patch",
+    "swift": [
+      "swift/MusicCoreDownload.swift",
+      "swift/MusicCoreFinisher.swift",
+      "swift/MusicCoreNaming.swift",
+      "swift/MusicCoreRanking.swift"
+    ]
+  },
+  {
+    "name": "accounts",
+    "patch": "patches/accounts.patch",
+    "swift": [
+      "swift/MusicCoreAccounts.swift",
+      "swift/MusicCoreSoda.swift"
+    ]
+  },
+  {
+    "name": "plugin-index",
+    "patch": "patches/plugin-index.patch"
+  }
+]

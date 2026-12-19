@@ -1,0 +1,47 @@
+diff --git a/Sources/Coda/Features/Pages/PlatformLoginSheet.swift b/Sources/Coda/Features/Pages/PlatformLoginSheet.swift
+index e1a775d..6db5b64 100644
+--- a/Sources/Coda/Features/Pages/PlatformLoginSheet.swift
++++ b/Sources/Coda/Features/Pages/PlatformLoginSheet.swift
+@@ -10,10 +10,11 @@ struct PlatformLoginSheet: View {
+     let addsAccount: Bool
+     @ObservedObject var session: PlatformLoginSession
+     @ObservedObject var login: PlatformQRLogin
++    var webOnly = false
+ 
+     var body: some View {
+         VStack(spacing: Theme.Spacing.section) {
+-            if login.methods.count > 1 {
++            if !webOnly && login.methods.count > 1 {
+                 Picker("登录方式", selection: Binding(get: { login.method }, set: { session.select($0, addsAccount: addsAccount) })) {
+                     ForEach(login.methods) { Text($0.title).tag($0) }
+                 }
+diff --git a/Sources/Coda/Features/Shared/PlatformLoginSession.swift b/Sources/Coda/Features/Shared/PlatformLoginSession.swift
+index b8b13c1..096fe44 100644
+--- a/Sources/Coda/Features/Shared/PlatformLoginSession.swift
++++ b/Sources/Coda/Features/Shared/PlatformLoginSession.swift
+@@ -28,6 +28,9 @@ final class PlatformLoginSession: ObservableObject {
+     /// The account is saved and the page can close.
+     @Published private(set) var isFinished = false
+ 
++    #if os(iOS)
++    var musicCoreSave: ((MusicProvider, PlatformQRLogin.Confirmed) throws -> Void)?
++    #endif
+     private var attempt: Attempt?
+     private var runner: (id: UUID, task: Task<Void, Never>)?
+     private let platform: @MainActor (MusicProvider) -> any MusicPlatform
+@@ -184,6 +187,15 @@ final class PlatformLoginSession: ObservableObject {
+         isSaving = true
+         defer { isSaving = false }
+         do {
++            #if os(iOS)
++            if let musicCoreSave {
++                try Task.checkCancellation()
++                guard attempt?.provider == provider, attempt?.login === login else { throw CancellationError() }
++                try musicCoreSave(provider, confirmed)
++                isFinished = true
++                return
++            }
++            #endif
+             if addsAccount {
+                 let item = try await QRLoginForeground.retrying {
+                     try await MusicAccountManager.shared.addAccount(provider: provider, credentials: confirmed.credentials, nickname: confirmed.nickname)

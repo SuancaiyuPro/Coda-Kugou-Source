@@ -1,0 +1,264 @@
+diff --git a/Package.swift b/Package.swift
+index 1465214..c21249e 100644
+--- a/Package.swift
++++ b/Package.swift
+@@ -46,9 +46,11 @@ let package = Package(
+         .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.9.5"),
+     ],
+     targets: [
++        .binaryTarget(name: "MusicCore", path: "MusicCore.xcframework"),
+         .target(
+             name: "CodaCore",
+             dependencies: [
++                .target(name: "MusicCore", condition: .when(platforms: [.iOS])),
+                 .product(name: "Sparkle", package: "Sparkle", condition: .when(platforms: [.macOS])),
+             ],
+             path: "Sources/Coda",
+diff --git a/Sources/Coda/Core/Player/AudioSources/CustomSource/CustomSourceStore.swift b/Sources/Coda/Core/Player/AudioSources/CustomSource/CustomSourceStore.swift
+index 75df0db..0156e0c 100644
+--- a/Sources/Coda/Core/Player/AudioSources/CustomSource/CustomSourceStore.swift
++++ b/Sources/Coda/Core/Player/AudioSources/CustomSource/CustomSourceStore.swift
+@@ -17,18 +17,37 @@ struct CustomSource: Codable, Identifiable, Hashable, Sendable {
+     /// Platforms and tiers from the last successful load, shown before loading again.
+     var capabilities: [String: [String]]?
+ 
++    var isMusicCore: Bool {
++        #if os(iOS)
++        return id == MusicCoreSource.id
++        #else
++        return false
++        #endif
++    }
++
+     var info: [String: String] {
+         ["name": name, "description": summary, "version": version, "author": author,
+          "homepage": homepage, "rawScript": script]
+     }
+ }
+ 
++enum CustomSourceBackend: Sendable {
++    case script(LXScriptRuntime)
++    #if os(iOS)
++    case musicCore
++    #endif
++}
++
+ /// The user's imported audio sources: stored in Application Support, tried in
+ /// list order before the built-in platforms. Scripts are evaluated only when a
+ /// track needs them or the settings page is open.
+ @MainActor
+ final class CustomSourceStore: ObservableObject {
++    #if os(iOS)
++    static let shared = CustomSourceStore(includeMusicCore: true)
++    #else
+     static let shared = CustomSourceStore()
++    #endif
+ 
+     enum Status: Equatable {
+         case idle
+@@ -73,12 +92,34 @@ final class CustomSourceStore: ObservableObject {
+     private var loading: [String: (token: UUID, task: Task<LXScriptRuntime.Capabilities, Error>)] = [:]
+     private let fileURL: URL
+ 
+-    init(fileURL: URL = CodaDirectories.applicationSupport("CustomSources").appendingPathComponent("sources.json")) {
++    init(fileURL: URL = CodaDirectories.applicationSupport("CustomSources").appendingPathComponent("sources.json"),
++         includeMusicCore: Bool = false) {
+         self.fileURL = fileURL
+         if let data = try? Data(contentsOf: fileURL),
+            let stored = try? JSONDecoder().decode([CustomSource].self, from: data) {
+-            sources = Self.enabledFirst(stored)
++            sources = Self.enabledFirst(stored.filter { !$0.isMusicCore })
++        }
++        #if os(iOS)
++        if includeMusicCore {
++            let defaults = UserDefaults.standard
++            let previous = sources.filter(MusicCoreSource.replaces)
++            let enabled = defaults.object(forKey: MusicCoreSource.enablePreference) as? Bool
++            if enabled == nil, !previous.isEmpty {
++                for i in sources.indices where MusicCoreSource.replaces(sources[i]) {
++                    sources[i].isEnabled = false
++                }
++                defaults.set(previous.contains(where: \.isEnabled), forKey: MusicCoreSource.enablePreference)
++                save()
++            }
++            let builtin = CustomSource(id: MusicCoreSource.id, name: MusicCoreSource.name,
++                                       summary: "本机音源", version: "0.2.0", author: "", homepage: "",
++                                       script: "", sourceURL: nil,
++                                       isEnabled: enabled ?? (previous.isEmpty || previous.contains(where: \.isEnabled)),
++                                       importedAt: .distantPast, capabilities: MusicCoreSource.capabilities())
++            sources = Self.enabledFirst([builtin] + sources)
++            statuses[builtin.id] = .ready
+         }
++        #endif
+     }
+ 
+     /// Enabled sources first, each group keeping its relative order.
+@@ -86,8 +127,11 @@ final class CustomSourceStore: ObservableObject {
+         sources.filter(\.isEnabled) + sources.filter { !$0.isEnabled }
+     }
+ 
+-    var enabledSources: [CustomSource] { sources.filter(\.isEnabled) }
+-    var hasEnabledSources: Bool { sources.contains(where: \.isEnabled) }
++    var enabledSources: [CustomSource] {
++        sources.filter { $0.isEnabled && (!$0.isMusicCore || $0.capabilities?.isEmpty == false) }
++    }
++
++    var hasEnabledSources: Bool { !enabledSources.isEmpty }
+ 
+     // MARK: - Import
+ 
+@@ -113,7 +157,7 @@ final class CustomSourceStore: ObservableObject {
+         guard text.contains("lx") else { throw ImportError.notScript }
+         let header = Self.header(of: text)
+         let name = header["name"].flatMap { $0.isEmpty ? nil : $0 } ?? (fallbackName.isEmpty ? String(localized: "未命名音源") : fallbackName)
+-        let existing = sources.firstIndex { $0.name == String(name.prefix(48)) }
++        let existing = sources.firstIndex { !$0.isMusicCore && $0.name == String(name.prefix(48)) }
+         let source = CustomSource(
+             id: existing.map { sources[$0].id } ?? UUID().uuidString,
+             name: String(name.prefix(48)),
+@@ -172,11 +216,19 @@ final class CustomSourceStore: ObservableObject {
+         RunLog.info(.source, "\(enabled ? "启用" : "停用")音源 \(sources[index].name)")
+         sources[index].isEnabled = enabled
+         sources = Self.enabledFirst(sources)
++        #if os(iOS)
++        if id == MusicCoreSource.id {
++            UserDefaults.standard.set(enabled, forKey: MusicCoreSource.enablePreference)
++            MusicCoreAccounts.shared.sourceChanged()
++            return
++        }
++        #endif
+         if !enabled { unload(id) }
+         save()
+     }
+ 
+     func remove(_ id: String) {
++        guard sources.first(where: { $0.id == id })?.isMusicCore != true else { return }
+         if let source = sources.first(where: { $0.id == id }) { RunLog.info(.source, "删除音源 \(source.name)") }
+         unload(id)
+         sources.removeAll { $0.id == id }
+@@ -186,6 +238,7 @@ final class CustomSourceStore: ObservableObject {
+     }
+ 
+     func reload(_ id: String) async {
++        guard sources.first(where: { $0.id == id })?.isMusicCore != true else { return }
+         if let source = sources.first(where: { $0.id == id }) { RunLog.info(.source, "重新载入音源 \(source.name)") }
+         unload(id)
+         _ = try? await capabilities(of: id)
+@@ -194,7 +247,7 @@ final class CustomSourceStore: ObservableObject {
+     /// Loads every enabled script so the settings page can show what each offers.
+     func loadEnabled() async {
+         await withTaskGroup(of: Void.self) { group in
+-            for source in enabledSources where runtimes[source.id] == nil && loading[source.id] == nil {
++            for source in enabledSources where !source.isMusicCore && runtimes[source.id] == nil && loading[source.id] == nil {
+                 group.addTask { _ = try? await self.capabilities(of: source.id) }
+             }
+         }
+@@ -213,7 +266,7 @@ final class CustomSourceStore: ObservableObject {
+     @discardableResult
+     func measureLatency(_ id: String) -> Task<Void, Never>? {
+         if let running = measurements[id] { return running }
+-        guard sources.contains(where: { $0.id == id && $0.isEnabled }) else { return nil }
++        guard sources.contains(where: { $0.id == id && $0.isEnabled && !$0.isMusicCore }) else { return nil }
+         latencies[id] = .measuring
+         let task = Task {
+             let result: Latency
+@@ -232,6 +285,25 @@ final class CustomSourceStore: ObservableObject {
+         return task
+     }
+ 
++    #if os(iOS)
++    func refreshMusicCoreCapabilities() {
++        guard let index = sources.firstIndex(where: \.isMusicCore) else { return }
++        sources[index].capabilities = MusicCoreSource.capabilities()
++    }
++    #endif
++
++    func backend(for id: String) async throws -> (CustomSourceBackend, LXScriptRuntime.Capabilities) {
++        #if os(iOS)
++        if id == MusicCoreSource.id {
++            guard let source = enabledSources.first(where: \.isMusicCore),
++                  let capabilities = source.capabilities else { throw MusicCoreError("请启用 MusicCore 和所选平台") }
++            return (.musicCore, capabilities)
++        }
++        #endif
++        let (runtime, capabilities) = try await runtime(for: id)
++        return (.script(runtime), capabilities)
++    }
++
+     // MARK: - Runtimes
+ 
+     /// The loaded runtime and its declared platforms, loading the script on first use.
+@@ -306,7 +378,7 @@ final class CustomSourceStore: ObservableObject {
+ 
+     private func save() {
+         do {
+-            let data = try JSONEncoder().encode(sources)
++            let data = try JSONEncoder().encode(sources.filter { !$0.isMusicCore })
+             try data.write(to: fileURL, options: .atomic)
+         } catch {
+             Self.log.error("save error=\(error.localizedDescription, privacy: .public)")
+diff --git a/Sources/Coda/Features/Pages/CustomSourcesSection.swift b/Sources/Coda/Features/Pages/CustomSourcesSection.swift
+index 28ae6db..9cbf745 100644
+--- a/Sources/Coda/Features/Pages/CustomSourcesSection.swift
++++ b/Sources/Coda/Features/Pages/CustomSourcesSection.swift
+@@ -12,6 +12,9 @@ final class CustomSourcesPresentation: ObservableObject {
+         didSet { if let importError { RunLog.error(.source, "音源导入失败：\(importError)") } }
+     }
+     @Published var pendingDeletion: CustomSource?
++    #if os(iOS)
++    @Published var showsMusicCore = false
++    #endif
+ 
+     /// Every file stays pickable (`.item`): scripts arrive with any extension
+     /// or type the providing app gave them, and the store checks the content.
+@@ -114,13 +117,31 @@ struct CustomSourcesSection: View {
+     var body: some View {
+         Section {
+             ForEach(store.sources) { source in
++                #if os(iOS)
++                if source.isMusicCore {
++                    VStack(alignment: .leading, spacing: 10) {
++                        Toggle(isOn: Binding(get: { source.isEnabled }, set: { store.setEnabled(source.id, $0) })) {
++                            Label("MusicCore", systemImage: "waveform")
++                        }
++                        Button { presentation.showsMusicCore = true } label: {
++                            actionLabel("平台开关和扫码登录", systemImage: "person.badge.key")
++                        }
++                        .buttonStyle(.borderless)
++                        .font(.subheadline)
++                    }
++                    .deleteDisabled(true)
++                } else {
++                    row(source)
++                }
++                #else
+                 row(source)
++                #endif
+             }
+             .onDelete { offsets in
+                 offsets.map { store.sources[$0] }.forEach { store.remove($0.id) }
+             }
+ 
+-            if store.hasEnabledSources {
++            if store.enabledSources.contains(where: { !$0.isMusicCore }) {
+                 Button { store.measureLatencies() } label: {
+                     actionLabel(store.isMeasuringLatency ? "正在检测延迟…" : "检测延迟", systemImage: "speedometer")
+                 }
+@@ -328,9 +349,17 @@ struct CustomSourcesSection: View {
+ 
+ struct CustomSourcesPresenter: ViewModifier {
+     @ObservedObject var presentation: CustomSourcesPresentation
++    #if os(iOS)
++    @StateObject private var musicCoreSession = MusicCoreSettingsSession()
++    #endif
+ 
+     func body(content: Content) -> some View {
+         content
++            #if os(iOS)
++            .sheet(isPresented: $presentation.showsMusicCore, onDismiss: { musicCoreSession.stop() }) {
++                MusicCoreSettings(session: musicCoreSession)
++            }
++            #endif
+             .alert("在线导入", isPresented: $presentation.showsLinkPrompt) {
+                 TextField("https://", text: $presentation.link)
+                     #if os(iOS)

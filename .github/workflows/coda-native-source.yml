@@ -1,14 +1,16 @@
 name: Coda iOS with MusicCore custom source
 on:
   push:
-    branches: [ios-coda-native-custom-source]
+    branches: [ios-coda-native-custom-source, refactor/coda-modular]
     paths:
       - 'coda-native/**'
+      - '.gitmodules'
+      - 'upstream/Coda'
       - '.github/workflows/coda-native-source.yml'
 permissions:
   contents: read
 concurrency:
-  group: coda-native-custom-source
+  group: coda-native-custom-source-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   ios:
@@ -25,11 +27,16 @@ jobs:
           if test -d /Applications/Xcode_26.3.app; then
             echo 'DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer' >> "$GITHUB_ENV"
           fi
+          test "$(git rev-parse HEAD:upstream/Coda)" = "$CODA_REV"
           mkdir -p dist
           git init -q source
           git -C source fetch --depth=1 --no-tags https://github.com/Wow-CaiCai/Coda.git "$CODA_REV"
           git -C source checkout -q --detach FETCH_HEAD
           test "$(git -C source rev-parse HEAD)" = "$CODA_REV"
+      - name: Check module compatibility before building
+        run: |
+          python3 coda-native/apply.py source --check
+          test -z "$(git -C source status --porcelain)"
       - uses: actions/setup-go@v6
         with:
           go-version: '1.26.x'

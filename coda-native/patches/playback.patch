@@ -1,0 +1,326 @@
+diff --git a/Sources/Coda/Core/Player/AudioSources/CustomSource/CustomAudioSource.swift b/Sources/Coda/Core/Player/AudioSources/CustomSource/CustomAudioSource.swift
+index 7b73666..79c5a71 100644
+--- a/Sources/Coda/Core/Player/AudioSources/CustomSource/CustomAudioSource.swift
++++ b/Sources/Coda/Core/Player/AudioSources/CustomSource/CustomAudioSource.swift
+@@ -11,6 +11,7 @@ import Foundation
+ /// (`CustomSourceResults`).
+ struct CustomAudioSource: AudioSource {
+     let id = AudioSourceID.custom
++    var allowsDownloadOnly = false
+ 
+     /// Platforms Coda can supply a song ID for, in fallback order: every
+     /// platform LX Music scripts serve.
+@@ -121,7 +122,7 @@ struct CustomAudioSource: AudioSource {
+     /// after another, never at once.
+     private final class EntryState: @unchecked Sendable {
+         let entry: Entry
+-        var runtime: LXScriptRuntime?
++        var backend: CustomSourceBackend?
+         /// The tokens to ask, from the wanted tier down.
+         var tokens: [String] = []
+         var info: [String: Any]?
+@@ -180,7 +181,7 @@ struct CustomAudioSource: AudioSource {
+             let active = states.filter { state in !state.done && state.tokens.contains { Self.round(of: $0) == round } }
+             guard !active.isEmpty else { continue }
+             let runs: [@Sendable () async -> QualityRace.Answer<AudioSourceStream>] = active.map { state in
+-                { await Self.answer(state, round: round, query: query) }
++                { await Self.answer(state, round: round, query: query, allowsDownloadOnly: allowsDownloadOnly) }
+             }
+             let (winner, answers) = await QualityRace.run(runs, goal: goal, deadline: deadline,
+                                                           initial: staging.initial, hedge: staging.hedge,
+@@ -222,26 +223,26 @@ struct CustomAudioSource: AudioSource {
+     /// serve, answers no round.
+     private static func prepare(_ states: [EntryState], goal: QualityRace.Goal, store: CustomSourceStore) async {
+         let scripts = Array(Set(states.map(\.entry.scriptID)))
+-        let loaded: [String: Result<(LXScriptRuntime, LXScriptRuntime.Capabilities), Error>] = await withTaskGroup(
+-            of: (String, Result<(LXScriptRuntime, LXScriptRuntime.Capabilities), Error>).self) { group in
++        let loaded: [String: Result<(CustomSourceBackend, LXScriptRuntime.Capabilities), Error>] = await withTaskGroup(
++            of: (String, Result<(CustomSourceBackend, LXScriptRuntime.Capabilities), Error>).self) { group in
+             for id in scripts {
+                 group.addTask {
+-                    do { return (id, .success(try await store.runtime(for: id))) } catch { return (id, .failure(error)) }
++                    do { return (id, .success(try await store.backend(for: id))) } catch { return (id, .failure(error)) }
+                 }
+             }
+-            var loaded: [String: Result<(LXScriptRuntime, LXScriptRuntime.Capabilities), Error>] = [:]
++            var loaded: [String: Result<(CustomSourceBackend, LXScriptRuntime.Capabilities), Error>] = [:]
+             for await (id, result) in group { loaded[id] = result }
+             return loaded
+         }
+         for state in states {
+             switch loaded[state.entry.scriptID] {
+-            case .success(let (runtime, capabilities))?:
++            case .success(let (backend, capabilities))?:
+                 guard let declared = capabilities[state.entry.platform] else {
+                     state.firstError = AudioSourceMiss.noStream(String(localized: "不支持\(platformName(state.entry.platform))"))
+                     state.done = true
+                     continue
+                 }
+-                state.runtime = runtime
++                state.backend = backend
+                 state.tokens = tokens(for: goal.wanted, declared: declared, spatial: goal.spatial)
+             case .failure(let error)?:
+                 state.firstError = error
+@@ -259,7 +260,7 @@ struct CustomAudioSource: AudioSource {
+     /// song answers no lower round. An address whose server did not answer
+     /// the check is kept for the entry's last round.
+     private static func answer(_ state: EntryState, round: Int,
+-                               query: AudioSourceQuery) async -> QualityRace.Answer<AudioSourceStream> {
++                               query: AudioSourceQuery, allowsDownloadOnly: Bool) async -> QualityRace.Answer<AudioSourceStream> {
+         let entry = state.entry
+         let script = (id: entry.scriptID, name: entry.script)
+         let platform = entry.platform
+@@ -273,7 +274,8 @@ struct CustomAudioSource: AudioSource {
+             guard !Task.isCancelled, !state.done else { break }
+             let pin = CustomSourcePin(sourceID: script.id, sourceName: script.name, platform: platform, token: token)
+             let (known, failedPlaying, neverServes) = await MainActor.run {
+-                (CustomSourceResults.shared.outcome(query, pin), CustomSourceResults.shared.hasFailedPlaying(query, pin),
++                let cache = CustomSourceResults.cache(pin, download: allowsDownloadOnly)
++                return (cache.outcome(query, pin), cache.hasFailedPlaying(query, pin),
+                  CustomSourceStats.shared.neverServes(script.id, platform: platform, token: token))
+             }
+             if failedPlaying {
+@@ -283,6 +285,7 @@ struct CustomAudioSource: AudioSource {
+             }
+             switch known {
+             case .found(let result)?:
++                if !allowsDownloadOnly && result.stream.url.scheme == "musiccore-download" { continue }
+                 if result.stream.quality != nil { return found(result.stream, token) }
+                 state.unchecked = state.unchecked ?? (result.stream, token)
+                 continue
+@@ -298,14 +301,15 @@ struct CustomAudioSource: AudioSource {
+                 continue
+             }
+             do {
+-                if state.info == nil {
++                guard let backend = state.backend else { break }
++                if case .script = backend, state.info == nil {
+                     guard let info = try await musicInfo(platform: platform, query: query) else {
+                         throw AudioSourceMiss.noMatch
+                     }
+                     state.info = info
+                 }
+-                guard let runtime = state.runtime, let info = state.info else { break }
+-                let result = try await ask(pin, info: info, runtime: runtime, query: query).stream
++                let result = try await ask(pin, backend: backend, query: query, scriptInfo: state.info, forDownload: allowsDownloadOnly).stream
++                if !allowsDownloadOnly && result.url.scheme == "musiccore-download" { continue }
+                 // The server did not answer the check: a lower tier may.
+                 if result.quality == nil {
+                     PlaybackDiagnostics.note("    \(entry.label)/\(token) address unreachable, trying lower tier")
+@@ -344,20 +348,32 @@ struct CustomAudioSource: AudioSource {
+     /// `CustomSourceResults` for every later reader; a request already sent
+     /// still finishes and is recorded when the caller stops waiting, since
+     /// the service counted it either way.
+-    static func ask(_ pin: CustomSourcePin, info: [String: Any], runtime: LXScriptRuntime,
+-                    query: AudioSourceQuery) async throws -> CustomSourceResults.Found {
++    static func ask(_ pin: CustomSourcePin, backend: CustomSourceBackend, query: AudioSourceQuery,
++                    scriptInfo: [String: Any]? = nil, forDownload: Bool = false) async throws -> CustomSourceResults.Found {
+         let durationMS = query.durationMS
+         let request = Task<CustomSourceResults.Found, Error> {
+             let clock = ContinuousClock()
+             let start = clock.now
+             do {
+-                let address = try await runtime.musicURL(platform: pin.platform, quality: pin.token, musicInfo: info)
+-                var found = try await checked(address, durationMS: durationMS, token: pin.token)
++                var found: CustomSourceResults.Found
++                switch backend {
++                case .script(let runtime):
++                    let info: [String: Any]
++                    if let scriptInfo { info = scriptInfo }
++                    else if let value = try await musicInfo(platform: pin.platform, query: query) { info = value }
++                    else { throw AudioSourceMiss.noMatch }
++                    let address = try await runtime.musicURL(platform: pin.platform, quality: pin.token, musicInfo: info)
++                    found = try await checked(address, durationMS: durationMS, token: pin.token)
++                #if os(iOS)
++                case .musicCore:
++                    found = try await MusicCoreSource.ask(pin, query: query, forDownload: forDownload)
++                #endif
++                }
+                 let elapsed = (clock.now - start).components
+                 found.elapsed = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+                 let answer = found
+                 await MainActor.run {
+-                    CustomSourceResults.shared.record(query, pin, .found(answer))
++                    CustomSourceResults.cache(pin, download: forDownload).record(query, pin, .found(answer))
+                     CustomSourceStats.shared.note(pin.sourceID, platform: pin.platform, token: pin.token,
+                                                   found: answer.stream.quality == nil ? nil : true)
+                 }
+@@ -366,12 +382,24 @@ struct CustomAudioSource: AudioSource {
+                 let reason = PlaybackFailure.describe(error)
+                 await MainActor.run {
+                     guard !(error is CancellationError) else { return }
+-                    CustomSourceResults.shared.record(query, pin, .failed(reason))
+-                    CustomSourceStats.shared.note(pin.sourceID, platform: pin.platform, token: pin.token, found: false)
++                    #if os(iOS)
++                    if !forDownload && pin.sourceID == MusicCoreSource.id && pin.platform == "qs" { return }
++                    #endif
++                    CustomSourceResults.cache(pin, download: forDownload).record(query, pin, .failed(reason))
++                    if case .script = backend {
++                        CustomSourceStats.shared.note(pin.sourceID, platform: pin.platform, token: pin.token, found: false)
++                    }
+                 }
+                 throw error
+             }
+         }
++        #if os(iOS)
++        if forDownload, case .musicCore = backend {
++            return try await withTaskCancellationHandler {
++                try await waitDetached(request)
++            } onCancel: { request.cancel() }
++        }
++        #endif
+         return try await waitDetached(request)
+     }
+ 
+@@ -437,7 +465,11 @@ struct CustomAudioSource: AudioSource {
+         case .qishui: "qs"
+         default: nil
+         }
+-        let order = (own.map { [$0] } ?? []) + searchablePlatforms.filter { $0 != own }
++        var order = (own.map { [$0] } ?? []) + searchablePlatforms.filter { $0 != own }
++        #if os(iOS)
++        if origin.rawValue == "bilibili" { order.insert("bi", at: 0) }
++        else { order.append("bi") }
++        #endif
+         return order.filter { declared[$0] != nil }
+     }
+ 
+diff --git a/Sources/Coda/Core/Player/AudioSources/CustomSource/CustomSourceResults.swift b/Sources/Coda/Core/Player/AudioSources/CustomSource/CustomSourceResults.swift
+index 05c7ee6..fe659ab 100644
+--- a/Sources/Coda/Core/Player/AudioSources/CustomSource/CustomSourceResults.swift
++++ b/Sources/Coda/Core/Player/AudioSources/CustomSource/CustomSourceResults.swift
+@@ -11,6 +11,14 @@ import Foundation
+ @MainActor
+ final class CustomSourceResults: ObservableObject {
+     static let shared = CustomSourceResults()
++    static let downloads = CustomSourceResults()
++
++    static func cache(_ pin: CustomSourcePin, download: Bool) -> CustomSourceResults {
++        #if os(iOS)
++        if download && pin.sourceID == MusicCoreSource.id { return downloads }
++        #endif
++        return shared
++    }
+ 
+     /// How long an address is reused when it names no expiry of its own.
+     nonisolated static let addressLifetime: TimeInterval = 10 * 60
+@@ -28,6 +36,9 @@ final class CustomSourceResults: ObservableObject {
+         var reached = false
+         /// Seconds from asking the script to the first audio bytes.
+         var elapsed: TimeInterval
++        #if os(iOS)
++        var musicCore: MusicCoreOffer? = nil
++        #endif
+     }
+ 
+     enum Outcome: Sendable, Equatable {
+@@ -36,6 +47,7 @@ final class CustomSourceResults: ObservableObject {
+     }
+ 
+     private struct Key: Hashable {
++        let nativeQuery: AudioSourceQuery?
+         let song: String
+         let sourceID: String
+         let platform: String
+@@ -64,7 +76,12 @@ final class CustomSourceResults: ObservableObject {
+     }
+ 
+     private static func key(_ query: AudioSourceQuery, _ pin: CustomSourcePin, token: String? = nil) -> Key {
+-        Key(song: song(query), sourceID: pin.sourceID, platform: pin.platform, token: token ?? pin.token)
++        #if os(iOS)
++        let native = pin.sourceID == MusicCoreSource.id ? query : nil
++        #else
++        let native: AudioSourceQuery? = nil
++        #endif
++        return Key(nativeQuery: native, song: song(query), sourceID: pin.sourceID, platform: pin.platform, token: token ?? pin.token)
+     }
+ 
+     // MARK: - Reading
+@@ -78,6 +95,13 @@ final class CustomSourceResults: ObservableObject {
+             records[key] = nil
+             return nil
+         }
++        #if os(iOS)
++        if case .found(let found) = record.outcome,
++           let offer = found.musicCore, !MusicCoreSource.isFresh(offer) {
++            records[key] = nil
++            return nil
++        }
++        #endif
+         record.lastAccess = now
+         records[key] = record
+         return record.outcome
+@@ -116,7 +140,17 @@ final class CustomSourceResults: ObservableObject {
+         let expiry: Date
+         switch outcome {
+         case .found(let found): expiry = Self.expiry(of: found.stream.url, now: now)
+-        case .failed: expiry = now.addingTimeInterval(Self.failureLifetime)
++        case .failed:
++            #if os(iOS)
++            if pin.sourceID == MusicCoreSource.id {
++                if case .found? = self.outcome(query, pin) { return }
++                expiry = now.addingTimeInterval(30)
++            } else {
++                expiry = now.addingTimeInterval(Self.failureLifetime)
++            }
++            #else
++            expiry = now.addingTimeInterval(Self.failureLifetime)
++            #endif
+         }
+         records[Self.key(query, pin)] = Record(outcome: outcome, expiry: expiry, lastAccess: now)
+         trim(now: now)
+@@ -146,7 +180,7 @@ final class CustomSourceResults: ObservableObject {
+         unplayable[Self.key(query, pin, token: wholePlatform ? Self.everyTier : nil)] = now
+         let song = Self.song(query)
+         records = records.filter { key, _ in
+-            !(key.song == song && key.sourceID == pin.sourceID && key.platform == pin.platform
++            !(key.song == song && (key.nativeQuery == nil || key.nativeQuery == query) && key.sourceID == pin.sourceID && key.platform == pin.platform
+               && (wholePlatform || key.token == pin.token))
+         }
+         if chosen[song]?.pin == pin { chosen[song] = nil }
+@@ -156,6 +190,15 @@ final class CustomSourceResults: ObservableObject {
+         revision &+= 1
+     }
+ 
++    #if os(iOS)
++    func clear(sourceID: String, platform: String) {
++        records = records.filter { $0.key.sourceID != sourceID || $0.key.platform != platform }
++        unplayable = unplayable.filter { $0.key.sourceID != sourceID || $0.key.platform != platform }
++        chosen = chosen.filter { $0.value.pin.sourceID != sourceID || $0.value.pin.platform != platform }
++        revision &+= 1
++    }
++    #endif
++
+     private func trim(now: Date) {
+         guard records.count > Self.capacity else { return }
+         records = records.filter { $0.value.expiry > now }
+diff --git a/Sources/Coda/Core/Player/Streaming/Playback/Audio Source/RemoteAudioSource.swift b/Sources/Coda/Core/Player/Streaming/Playback/Audio Source/RemoteAudioSource.swift
+index b591250..9f1a58b 100644
+--- a/Sources/Coda/Core/Player/Streaming/Playback/Audio Source/RemoteAudioSource.swift	
++++ b/Sources/Coda/Core/Player/Streaming/Playback/Audio Source/RemoteAudioSource.swift	
+@@ -131,7 +131,12 @@ public class RemoteAudioSource: AudioStreamSource {
+             qishuiDecryptor = nil
+             qishuiInitialData = nil
+             self.url = url
++            #if os(iOS)
++            let native = MusicCoreSource.playbackHeaders(url)
++            additionalRequestHeaders = httpHeaders.merging(native) { _, validated in validated }
++            #else
+             additionalRequestHeaders = httpHeaders
++            #endif
+         }
+         self.httpMethod = httpMethod
+         self.httpBody = httpBody
+diff --git a/Sources/Coda/Features/Player/PlaybackSourcePicker.swift b/Sources/Coda/Features/Player/PlaybackSourcePicker.swift
+index 87ec497..3d3f744 100644
+--- a/Sources/Coda/Features/Player/PlaybackSourcePicker.swift
++++ b/Sources/Coda/Features/Player/PlaybackSourcePicker.swift
+@@ -64,7 +64,7 @@ struct PlaybackSourcePicker: View {
+ 
+     init(track: Track) {
+         self.track = track
+-        _search = StateObject(wrappedValue: DownloadSourceSearch(track: track))
++        _search = StateObject(wrappedValue: DownloadSourceSearch(track: track, allowsDownloadOnly: false))
+     }
+ 
+     var body: some View {

@@ -1,0 +1,793 @@
+diff --git a/Sources/Coda/Core/Storage/BackgroundDownloadTransport.swift b/Sources/Coda/Core/Storage/BackgroundDownloadTransport.swift
+index a4d65b1..033849f 100644
+--- a/Sources/Coda/Core/Storage/BackgroundDownloadTransport.swift
++++ b/Sources/Coda/Core/Storage/BackgroundDownloadTransport.swift
+@@ -297,7 +297,11 @@ final class BackgroundDownloadTransport: DownloadTransport {
+     }
+ 
+     func start(resource: OfflineAudioResource, token: String, allowsMetered: Bool, resumeData: Data?) {
++        #if os(iOS)
++        let preferred = resource.musicCoreFile == nil ? NeteaseCDNHost.preferred(for: resource.url) : resource.url
++        #else
+         let preferred = NeteaseCDNHost.preferred(for: resource.url)
++        #endif
+         var request = URLRequest(url: preferred)
+         request.allowsCellularAccess = allowsMetered
+         request.allowsExpensiveNetworkAccess = allowsMetered
+@@ -308,6 +312,12 @@ final class BackgroundDownloadTransport: DownloadTransport {
+             request.setValue(CustomAudioSource.lxUserAgent, forHTTPHeaderField: "User-Agent")
+         }
+         let session = foregroundSession ?? session
++        #if os(iOS)
++        if let headers = resource.musicCoreHeaders {
++            request.setValue(nil, forHTTPHeaderField: "User-Agent")
++            for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
++        }
++        #endif
+         let task = resumeData.map { session.downloadTask(withResumeData: $0) } ?? session.downloadTask(with: request)
+         task.taskDescription = token
+         tasks[token] = task
+diff --git a/Sources/Coda/Core/Storage/CustomSourceDownload.swift b/Sources/Coda/Core/Storage/CustomSourceDownload.swift
+index e3943d0..c766b76 100644
+--- a/Sources/Coda/Core/Storage/CustomSourceDownload.swift
++++ b/Sources/Coda/Core/Storage/CustomSourceDownload.swift
+@@ -4,6 +4,12 @@ import Foundation
+ /// ships no source and never asks a music platform for a download address.
+ enum CustomSourceDownload {
+     static let source = "custom"
++    #if os(iOS)
++    private static func nativeSelection(track: Track, requested: CustomSourcePin) async throws -> CustomSourcePin {
++        if requested.platform == "best" { return try await DownloadSourceSearch.highestNative(track) }
++        return requested
++    }
++    #endif
+ 
+     enum Failure: LocalizedError {
+         case noSource
+@@ -18,10 +24,16 @@ enum CustomSourceDownload {
+     }
+ 
+     static func resource(track: Track, level: String, accountScope: String) async throws -> OfflineAudioResource {
+-        let custom = CustomAudioSource()
++        let custom = CustomAudioSource(allowsDownloadOnly: true)
+         guard await custom.isAvailable() else { throw Failure.noSource }
+         guard track.id != 0, track.duration > 0 else { throw OfflineAudioError.unavailable }
+         let quality = AudioQuality(rawValue: level) ?? .exhigh
++        #if os(iOS)
++        if quality == .hires, await CustomSourceStore.shared.enabledSources.map({ $0.id }) == [MusicCoreSource.id] {
++            let best = try await DownloadSourceSearch.highestNative(track)
++            return try await resource(track: track, pin: best, accountScope: accountScope)
++        }
++        #endif
+         let outcome = await AudioSourceResolver.attempt(custom, query: AudioSourceQuery(track: track), quality: quality,
+                                                     timeout: AudioSourceResolver.importedTimeout)
+         try Task.checkCancellation()
+@@ -29,6 +41,11 @@ enum CustomSourceDownload {
+         case .failed(let reason):
+             throw AudioSourceMiss.noStream(reason)
+         case .found(let winner):
++            #if os(iOS)
++            if let pin = winner.pin, pin.sourceID == MusicCoreSource.id {
++                return try await resource(track: track, pin: pin, accountScope: accountScope)
++            }
++            #endif
+             return try await resource(track: track, url: winner.url, reported: winner.quality, wanted: quality,
+                                       accountScope: accountScope)
+         }
+@@ -42,6 +59,18 @@ enum CustomSourceDownload {
+             throw AudioSourceMiss.noStream(String(localized: "音源「\(pin.sourceName)」已被删除"))
+         }
+         let query = AudioSourceQuery(track: track)
++        #if os(iOS)
++        if pin.sourceID == MusicCoreSource.id {
++            let pin = try await nativeSelection(track: track, requested: pin)
++            guard let site = MusicCoreSite(code: pin.platform) else { throw AudioSourceMiss.noMatch }
++            _ = try await MusicCoreAccounts.shared.requestVersion(site)
++            let found: CustomSourceResults.Found
++            if let known = await CustomSourceResults.downloads.found(query, pin), known.musicCore != nil { found = known }
++            else { found = try await CustomAudioSource.ask(pin, backend: .musicCore, query: query, forDownload: true) }
++            guard let offer = found.musicCore else { throw OfflineAudioError.invalidResource }
++            return try MusicCoreDownload.resource(offer, track: track, url: found.stream.url, scope: accountScope, pin: pin)
++        }
++        #endif
+         let wanted = CustomSourcePin.quality(token: pin.token)
+         // The address the source list just showed, while it is fresh; one
+         // that no longer answers is asked for again.
+@@ -55,11 +84,8 @@ enum CustomSourceDownload {
+                 await CustomSourceResults.shared.invalidate(query, pin)
+             }
+         }
+-        let (runtime, _) = try await CustomSourceStore.shared.runtime(for: pin.sourceID)
+-        guard let info = try await CustomAudioSource.musicInfo(platform: pin.platform, query: query) else {
+-            throw AudioSourceMiss.noMatch
+-        }
+-        let url = try await CustomAudioSource.ask(pin, info: info, runtime: runtime, query: query).stream.url
++        let (backend, _) = try await CustomSourceStore.shared.backend(for: pin.sourceID)
++        let url = try await CustomAudioSource.ask(pin, backend: backend, query: query).stream.url
+         try Task.checkCancellation()
+         return try await resource(track: track, url: url, reported: nil, wanted: wanted,
+                                   token: pin.token, accountScope: accountScope)
+diff --git a/Sources/Coda/Core/Storage/DownloadManager.swift b/Sources/Coda/Core/Storage/DownloadManager.swift
+index ee3e1dc..1bcbdf3 100644
+--- a/Sources/Coda/Core/Storage/DownloadManager.swift
++++ b/Sources/Coda/Core/Storage/DownloadManager.swift
+@@ -436,6 +436,9 @@ final class DownloadManager: ObservableObject {
+             if job.status == .waitingNetwork, job.attempt != nil, policy == job.liveTransferAllowsMetered {
+                 continue
+             }
++            #if os(iOS)
++            if job.status == .failed || job.status == .unavailable { catalog.jobs[i].musicCoreExcluded = nil }
++            #endif
+             resumed.append(job)
+             cancelNetworkRetry(job.id)
+             workers.removeValue(forKey: job.id)?.task.cancel()
+@@ -678,7 +681,17 @@ final class DownloadManager: ObservableObject {
+                 return
+             }
+             let resource: OfflineAudioResource
+-            if let pin = job.pin, checksCustomSource {
++            #if os(iOS)
++            let automatic = checksCustomSource && (job.pin.map { $0.sourceID == MusicCoreSource.id && $0.platform == "best" }
++                ?? (job.quality == AudioQuality.hires.rawValue && CustomSourceStore.shared.enabledSources.map { $0.id } == [MusicCoreSource.id]))
++            var selected = job.pin
++            if automatic {
++                selected = try await DownloadSourceSearch.highestNative(job.track, excluding: job.musicCoreExcluded ?? [])
++            }
++            #else
++            let selected = job.pin
++            #endif
++            if let pin = selected, checksCustomSource {
+                 resource = try await CustomSourceDownload.resource(track: job.track, pin: pin, accountScope: scope)
+             } else {
+                 resource = try await resolver(job.track, job.quality, scope)
+@@ -713,6 +726,13 @@ final class DownloadManager: ObservableObject {
+                 try await persistence.saveResumeData(nil, jobID: job.id)
+             }
+             guard current(job), let i = index(job.id) else { return }
++            #if os(iOS)
++            if resumeData != nil && (resource.musicCoreTicket != nil || catalog.jobs[i].musicCoreFile != resource.musicCoreFile) {
++                resumeData = nil
++                try await persistence.saveResumeData(nil, jobID: job.id)
++            }
++            guard current(job), let i = index(job.id) else { return }
++            #endif
+             if resumeData == nil {
+                 catalog.jobs[i].receivedBytes = 0
+                 progress.values[job.id] = nil
+@@ -722,6 +742,10 @@ final class DownloadManager: ObservableObject {
+             let remainingBytes = resource.descriptor.byteCount - catalog.jobs[i].receivedBytes
+             try await store.reserveDownload(token: token, bytes: remainingBytes)
+             guard current(job), let i = index(job.id) else { await store.releaseDownloadReservation(token: token); return }
++            #if os(iOS)
++            catalog.jobs[i].musicCoreFile = resource.musicCoreFile
++            catalog.jobs[i].musicCoreAutomatic = automatic && resource.musicCoreFile != nil
++            #endif
+             catalog.jobs[i].descriptor = resource.descriptor
+             catalog.jobs[i].expectedBytes = resource.descriptor.byteCount
+             catalog.jobs[i].status = .downloading
+@@ -729,6 +753,19 @@ final class DownloadManager: ObservableObject {
+             publish()
+             try await persist()
+             guard current(job), let i = index(job.id) else { await store.releaseDownloadReservation(token: token); return }
++            #if os(iOS)
++            if let ticket = resource.musicCoreTicket {
++                fetchMetadata(job)
++                do {
++                    try await receiveMusicCore(job, token: token, ticket: ticket, descriptor: resource.descriptor)
++                } catch {
++                    await store.releaseDownloadReservation(token: token)
++                    throw error
++                }
++                await store.releaseDownloadReservation(token: token)
++                return
++            }
++            #endif
+             transport.start(resource: resource, token: token, allowsMetered: catalog.jobs[i].liveTransferAllowsMetered, resumeData: resumeData)
+             fetchMetadata(job)
+         } catch {
+@@ -736,6 +773,87 @@ final class DownloadManager: ObservableObject {
+         }
+     }
+ 
++    #if os(iOS)
++    private func importMusicCore(_ input: URL, job: DownloadJob,
++                                 descriptor: OfflineAudioDescriptor) async throws -> OfflineAudioDescriptor {
++        guard current(job), let i = index(job.id), let file = catalog.jobs[i].musicCoreFile else { throw CancellationError() }
++        let track = job.track
++        let embed = UserDefaults.standard.object(forKey: "musiccore.embedTags") as? Bool ?? true
++        let artist = track.artists.map { $0.name }.filter { !$0.isEmpty }.joined(separator: ", ")
++        let platform = MusicCoreSite(code: file.platform)?.name ?? file.platform
++        let quality = AudioQuality(rawValue: descriptor.identity.quality)?.displayName ?? descriptor.identity.quality
++        let pattern = UserDefaults.standard.string(forKey: MusicCoreNaming.key) ?? MusicCoreNaming.standard
++        let name = MusicCoreNaming.name(pattern, title: track.name, artist: artist, album: track.album.name,
++                                         platform: platform, quality: quality)
++        var cover: Data?
++        var lyrics = ""
++        if embed {
++            // Give concurrent display-data fetches a bounded head start.
++            for _ in 0..<20 {
++                if displayWorkers[job.id] == nil { break }
++                guard current(job) else { throw CancellationError() }
++                try await Task.sleep(nanoseconds: 100_000_000)
++            }
++            if let path = track.album.picUrl, let url = URL(string: path) {
++                cover = await metadata.artwork(url: url, scope: scope)
++            }
++            if let text = await metadata.lyrics(trackID: track.id, scope: scope)?.response?.lrc?.lyric,
++               text.utf8.count <= 512 * 1024 { lyrics = text }
++        }
++        guard current(job) else { throw CancellationError() }
++        let fields = MusicCoreTags(title: track.name, artist: artist, album: track.album.name, lyrics: lyrics)
++        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
++        defer { try? FileManager.default.removeItem(at: dir) }
++        let output = try await MusicCoreFinisher.shared.prepare(input, descriptor: descriptor, folder: dir,
++                                                               tags: fields, artwork: cover, embed: embed)
++        guard current(job) else { throw CancellationError() }
++        var saved = output.descriptor
++        var tagged = output.tagged
++        do {
++            try await store.importDownload(at: output.url, descriptor: saved, name: name)
++        } catch {
++            guard output.tagged, current(job), !(error is CancellationError) else { throw error }
++            // The original is retained until the tagged copy decodes completely.
++            try await store.importDownload(at: input, descriptor: descriptor, name: name)
++            saved = descriptor
++            tagged = false
++        }
++        if current(job), let j = index(job.id) {
++            catalog.jobs[j].musicCoreSpecs = output.specs?.summary
++            catalog.jobs[j].musicCoreTagged = tagged
++        }
++        return saved
++    }
++
++    private func receiveMusicCore(_ job: DownloadJob, token: String, ticket: String,
++                                  descriptor: OfflineAudioDescriptor) async throws {
++        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
++        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
++        defer { try? FileManager.default.removeItem(at: dir) }
++        let audio = try await MusicCoreDownload.receive(ticket: ticket, directory: dir, format: descriptor.identity.format) { bytes, total in
++            guard self.current(job), let i = self.index(job.id) else { throw CancellationError() }
++            guard self.network.permits(self.catalog.jobs[i]) else {
++                self.catalog.jobs[i].status = .waitingNetwork
++                self.catalog.jobs[i].attempt = nil
++                self.publish()
++                try? await self.persist()
++                throw CancellationError()
++            }
++            await self.handle(.progress(token: token, received: bytes, expected: total))
++        }
++        guard current(job), let i = index(job.id) else { return }
++        catalog.jobs[i].status = .verifying
++        publish()
++        try await persist()
++        guard current(job) else { return }
++        let saved = try await importMusicCore(audio, job: job, descriptor: descriptor)
++        if current(job) {
++            await complete(job: job, descriptor: saved)
++            fetchMetadata(job)
++        } else { try? await store.remove(id: saved.identity.id) }
++    }
++    #endif
++
+     private func handle(_ event: DownloadTransportEvent) async {
+         switch event {
+         case let .progress(token, received, expected):
+@@ -788,10 +906,24 @@ final class DownloadManager: ObservableObject {
+             try? await persist()
+             guard current(job) else { transport.acknowledge(receipt); return }
+             do {
+-                try await store.importDownload(at: transport.inbox.appendingPathComponent(receipt.fileName), descriptor: descriptor,
+-                                               name: Self.fileName(for: job.track))
+-                if current(job) { await complete(job: job, descriptor: descriptor) }
+-                else { try? await store.remove(id: descriptor.identity.id) }
++                #if os(iOS)
++                if let file = job.musicCoreFile {
++                    try MusicCoreDownload.verify(transport.inbox.appendingPathComponent(receipt.fileName), match: file)
++                }
++                #endif
++                let input = transport.inbox.appendingPathComponent(receipt.fileName)
++                var saved = descriptor
++                #if os(iOS)
++                if job.musicCoreFile != nil {
++                    saved = try await importMusicCore(input, job: job, descriptor: descriptor)
++                } else {
++                    try await store.importDownload(at: input, descriptor: descriptor, name: Self.fileName(for: job.track))
++                }
++                #else
++                try await store.importDownload(at: input, descriptor: descriptor, name: Self.fileName(for: job.track))
++                #endif
++                if current(job) { await complete(job: job, descriptor: saved) }
++                else { try? await store.remove(id: saved.identity.id) }
+             } catch { await fail(job: job, error: error) }
+             transport.acknowledge(receipt)
+             await store.releaseDownloadReservation(token: receipt.token)
+@@ -875,6 +1007,34 @@ final class DownloadManager: ObservableObject {
+         guard current(job) else { return }
+         if let token = job.token { await store.releaseDownloadReservation(token: token) }
+         guard current(job), let i = index(job.id) else { return }
++        #if os(iOS)
++        let live = catalog.jobs[i]
++        let rejected = (error as? RejectedResponse)?.statusCode ?? 0
++        let badAudio = (error as? OfflineAudioError).map {
++            [.invalidAudio, .checksumMismatch, .changedResource, .incomplete, .invalidResponse].contains($0)
++        } ?? false
++        let candidateError = (error as? MusicCoreError)?.transferFailure == true || badAudio ||
++            [404, 410, 416, 500, 502, 503, 504].contains(rejected)
++        if let file = live.musicCoreFile, [.downloading, .verifying].contains(live.status),
++           network.permits(live), MusicCoreFile.canFallback(automatic: live.musicCoreAutomatic == true,
++                failures: live.musicCoreExcluded?.count ?? 0, retryable: candidateError) {
++            try? await persistence.saveResumeData(nil, jobID: job.id)
++            guard current(job), let j = index(job.id) else { return }
++            catalog.jobs[j].musicCoreExcluded = (live.musicCoreExcluded ?? []) + [file]
++            catalog.jobs[j].musicCoreFile = nil
++            catalog.jobs[j].attempt = nil
++            catalog.jobs[j].descriptor = nil
++            catalog.jobs[j].receivedBytes = 0
++            catalog.jobs[j].expectedBytes = 0
++            catalog.jobs[j].status = .queued
++            catalog.jobs[j].errorMessage = nil
++            progress.values[job.id] = nil
++            if workers[job.id]?.attempt == job.attempt { workers[job.id] = nil }
++            RunLog.info(.download, "MusicCore 自动下载候选失效，重新按实际音质选择")
++            publish(); try? await persist(); schedule()
++            return
++        }
++        #endif
+         let delays: [Duration] = [.seconds(1), .seconds(2), .seconds(4)]
+         let retries = networkRetries[job.id, default: 0]
+         let waitsForNetwork = ConnectivityFailure.matches(error)
+@@ -923,6 +1083,9 @@ final class DownloadManager: ObservableObject {
+     /// Failures that do not explain themselves carry the underlying code, so
+     /// a failure seen on a device can be traced without its logs.
+     static func message(for error: Error) -> String {
++        #if os(iOS)
++        if let error = error as? MusicCoreError { return error.localizedDescription }
++        #endif
+         if let offline = error as? OfflineAudioError {
+             switch offline {
+             case .unavailable: return String(localized: "此歌曲或所选音质暂不可下载")
+diff --git a/Sources/Coda/Core/Storage/DownloadModels.swift b/Sources/Coda/Core/Storage/DownloadModels.swift
+index 4aa1882..34e54c3 100644
+--- a/Sources/Coda/Core/Storage/DownloadModels.swift
++++ b/Sources/Coda/Core/Storage/DownloadModels.swift
+@@ -49,6 +49,13 @@ struct DownloadJob: Codable, Identifiable {
+     var errorMessage: String?
+     var metadataPending = true
+     var retries = 0
++    #if os(iOS)
++    var musicCoreFile: MusicCoreFile?
++    var musicCoreExcluded: [MusicCoreFile]?
++    var musicCoreAutomatic: Bool?
++    var musicCoreSpecs: String?
++    var musicCoreTagged: Bool?
++    #endif
+     /// The source the user picked for this song; nil lets every source race.
+     var pin: CustomSourcePin?
+     let createdAt: Date
+@@ -69,6 +76,13 @@ struct DownloadJob: Codable, Identifiable {
+     mutating func resetTransferState() {
+         attempt = nil
+         descriptor = nil
++        #if os(iOS)
++        musicCoreFile = nil
++        musicCoreExcluded = nil
++        musicCoreAutomatic = nil
++        musicCoreSpecs = nil
++        musicCoreTagged = nil
++        #endif
+         assetID = nil
+         receivedBytes = 0
+         expectedBytes = 0
+diff --git a/Sources/Coda/Core/Storage/DownloadSourceSearch.swift b/Sources/Coda/Core/Storage/DownloadSourceSearch.swift
+index faaa50b..7515f6f 100644
+--- a/Sources/Coda/Core/Storage/DownloadSourceSearch.swift
++++ b/Sources/Coda/Core/Storage/DownloadSourceSearch.swift
+@@ -30,6 +30,7 @@ struct CustomSourcePin: Codable, Hashable, Sendable {
+         case "kg": return MusicProvider.kugou.name
+         case "kw": return String(localized: "酷我音乐")
+         case "mg": return String(localized: "咪咕音乐")
++        case "bi": return String(localized: "哔哩哔哩")
+         case "qs": return MusicProvider.qishui.name
+         default: return platform
+         }
+@@ -115,6 +116,7 @@ final class DownloadSourceSearch: ObservableObject {
+     /// Stops each platform at its first tier that answers, highest first:
+     /// enough to learn the best a source offers, at a fraction of the requests.
+     private let firstFoundOnly: Bool
++    private let allowsDownloadOnly: Bool
+     /// Answers not worth keeping for other readers (a refusal for asking too
+     /// often, a script that would not load), by row.
+     private var transient: [String: String] = [:]
+@@ -124,13 +126,18 @@ final class DownloadSourceSearch: ObservableObject {
+     private var tasks: [Task<Void, Never>] = []
+     private var observers: [AnyCancellable] = []
+ 
+-    init(track: Track, store: CustomSourceStore? = nil, firstFoundOnly: Bool = true) {
++    init(track: Track, store: CustomSourceStore? = nil, firstFoundOnly: Bool = true, allowsDownloadOnly: Bool = true) {
+         self.track = track
+         self.store = store ?? .shared
+         self.firstFoundOnly = firstFoundOnly
++        self.allowsDownloadOnly = allowsDownloadOnly
+         query = AudioSourceQuery(track: track)
+         refresh()
+         // Answers that arrive from playback while the list is open show at once.
++        if allowsDownloadOnly {
++            observers.append(CustomSourceResults.downloads.$revision.dropFirst()
++                .receive(on: DispatchQueue.main).sink { [weak self] _ in self?.refresh() })
++        }
+         observers.append(CustomSourceResults.shared.$revision.dropFirst()
+             .receive(on: DispatchQueue.main).sink { [weak self] _ in self?.refresh() })
+     }
+@@ -146,6 +153,59 @@ final class DownloadSourceSearch: ObservableObject {
+         }
+     }
+ 
++    #if os(iOS)
++    func nativeOffer(_ pin: CustomSourcePin) -> MusicCoreOffer? {
++        guard allowsDownloadOnly, pin.sourceID == MusicCoreSource.id else { return nil }
++        return CustomSourceResults.cache(pin, download: allowsDownloadOnly).found(query, pin)?.musicCore
++    }
++
++    func previewPlatform(for quality: AudioQuality) -> String? {
++        guard allowsDownloadOnly else { return nil }
++        let picksHighest = quality == .hires && sources.map({ $0.id }) == [MusicCoreSource.id]
++        for source in sources {
++            var choice: (name: String, score: [Int])?
++            for platform in source.platforms {
++                for row in platform.rows {
++                    guard !row.isQuerying, case .found(let result)? = row.result,
++                          (picksHighest || result.quality == quality), result.format != nil,
++                          let hit = CustomSourceResults.cache(row.pin, download: true).found(query, row.pin), hit.reached else { continue }
++                    let name = MusicCoreSite(code: platform.code)?.name ?? platform.name
++                    let score = hit.musicCore?.score ?? [Self.rank(result.quality), 0, 0, (hit.stream.bitrate ?? 0) / 1000]
++                    if choice.map({ MusicCoreRanking.precedes($0.score, score) }) ?? true {
++                        choice = (name, score)
++                    }
++                }
++            }
++            if let choice { return choice.name }
++        }
++        return nil
++    }
++
++    private var excludedFiles: [MusicCoreFile] = []
++
++    static func highestNative(_ track: Track, excluding: [MusicCoreFile] = []) async throws -> CustomSourcePin {
++        let search = DownloadSourceSearch(track: track)
++        search.excludedFiles = excluding
++        search.refresh()
++        await search.askRemaining(sourceID: MusicCoreSource.id)
++        try Task.checkCancellation()
++        search.refresh()
++        let rows = search.sources.first { $0.id == MusicCoreSource.id }?.platforms.flatMap { $0.rows } ?? []
++        var winner: (CustomSourcePin, [Int])?
++        var failure: String?
++        for row in rows {
++            if case .failed(let message)? = row.result, failure == nil { failure = message }
++            guard case .found? = row.result, let offer = search.nativeOffer(row.pin),
++                  offer.Size > 0, offer.format != nil else { continue }
++            if winner.map({ MusicCoreRanking.precedes($0.1, offer.score) }) ?? true {
++                winner = (row.pin, offer.score)
++            }
++        }
++        guard let winner else { throw MusicCoreError(failure ?? "MusicCore 没有可用的下载音源") }
++        return winner.0
++    }
++    #endif
++
+     /// The best result found and what it serves.
+     var best: (pin: CustomSourcePin, found: DownloadCandidateResult.Found)? {
+         guard let pin = bestPin, let row = sources.flatMap({ $0.platforms.flatMap(\.rows) }).first(where: { $0.pin == pin }),
+@@ -163,6 +223,11 @@ final class DownloadSourceSearch: ObservableObject {
+         return found.max { lhs, rhs in
+             let l = Self.rank(lhs.1.quality), r = Self.rank(rhs.1.quality)
+             if l != r { return l < r }
++            #if os(iOS)
++            if let a = nativeOffer(lhs.0), let b = nativeOffer(rhs.0) {
++                return MusicCoreRanking.precedes(a.score, b.score)
++            }
++            #endif
+             if lhs.1.isEncrypted != rhs.1.isEncrypted { return lhs.1.isEncrypted }
+             return (lhs.1.byteCount ?? 0) < (rhs.1.byteCount ?? 0)
+         }?.0
+@@ -195,23 +260,51 @@ final class DownloadSourceSearch: ObservableObject {
+ 
+     /// Rebuilds the rows from the scripts' declared tiers and the answers on record.
+     func refresh() {
+-        let results = CustomSourceResults.shared
+         let rebuilt: [Source] = store.enabledSources.map { script in
+             var source = Source(id: script.id, name: script.name)
+             source.failure = loadFailures[script.id]
+             if let capabilities = script.capabilities {
+                 let codes = Self.platforms(for: query, declared: capabilities)
+                 if codes.isEmpty, source.failure == nil { source.failure = String(localized: "脚本不支持可匹配的平台") }
++                #if os(iOS)
++                var downloadFiles = Set<String>()
++                #endif
+                 source.platforms = codes.map { code in
+-                    Platform(code: code, rows: Self.tokens(declared: capabilities[code] ?? []).map { token in
++                    #if os(iOS)
++                    var nativeFiles = Set<String>()
++                    #endif
++                    return Platform(code: code, rows: Self.tokens(declared: capabilities[code] ?? []).compactMap { token in
+                         let pin = CustomSourcePin(sourceID: script.id, sourceName: script.name, platform: code, token: token)
++                        #if os(iOS)
++                        if pin.sourceID == MusicCoreSource.id && excludedFiles.contains(where: { $0.platform == code && $0.token == token }) { return nil }
++                        #endif
++                        let results = CustomSourceResults.cache(pin, download: allowsDownloadOnly)
+                         var row = Row(pin: pin, isQuerying: querying.contains(Self.key(pin)))
+                         if let reason = transient[Self.key(pin)] {
+                             row.result = .failed(reason)
+                         } else if results.hasFailedPlaying(query, pin) {
+                             row.result = .failed(String(localized: "该音质刚才无法播放"))
+                         } else if let outcome = results.outcome(query, pin) {
+-                            row.result = DownloadCandidateResult(outcome, token: token)
++                            #if os(iOS)
++                            if allowsDownloadOnly, case .found(let file) = outcome, let offer = file.musicCore {
++                                guard offer.Size > 0, offer.format != nil else {
++                                    row.result = .failed("无法确认下载文件格式或大小")
++                                    return row
++                                }
++                                if excludedFiles.contains(where: { $0.matches(code, token, offer.Prefix, offer.Size) }) { return nil }
++                                if let key = MusicCoreRanking.fingerprint(prefix: offer.Prefix, size: offer.Size,
++                                                                          format: offer.Format, platform: code),
++                                   !downloadFiles.insert(key).inserted { return nil }
++                            }
++                            if case .found(let file) = outcome, let fingerprint = file.musicCore?.fingerprint,
++                               !nativeFiles.insert(fingerprint).inserted { return nil }
++                            #endif
++                            if !allowsDownloadOnly, case .found(let file) = outcome,
++                               file.stream.url.scheme == "musiccore-download" {
++                                row.result = .failed(String(localized: "仅可下载，下载后可离线播放"))
++                            } else {
++                                row.result = DownloadCandidateResult(outcome, token: token)
++                            }
+                         }
+                         return row
+                     })
+@@ -256,7 +349,7 @@ final class DownloadSourceSearch: ObservableObject {
+             loading.insert(sourceID)
+             refresh()
+             do {
+-                _ = try await store.runtime(for: sourceID)
++                _ = try await store.backend(for: sourceID)
+                 loadFailures[sourceID] = nil
+             } catch {
+                 loadFailures[sourceID] = String(localized: "音源加载失败：\(PlaybackFailure.describe(error))")
+@@ -280,6 +373,16 @@ final class DownloadSourceSearch: ObservableObject {
+         for pin in rows().map(\.pin) {
+             guard !Task.isCancelled else { return }
+             guard let row = rows().first(where: { $0.pin == pin }) else { continue }
++            #if os(iOS)
++            if allowsDownloadOnly && sourceID == MusicCoreSource.id && firstFoundOnly {
++                let best = rows().compactMap { nativeOffer($0.pin)?.quality }.map(Self.rank).max()
++                let next = Self.rank(CustomSourcePin.quality(token: pin.token))
++                if !MusicCoreRanking.needsProbe(best: best, next: next) { return }
++                if row.result != nil { continue }
++                if case .notFound = await ask(pin) { return }
++                continue
++            }
++            #endif
+             switch row.result {
+             case .found?: if firstFoundOnly { return } else { continue }
+             case .failed?: continue
+@@ -304,19 +407,19 @@ final class DownloadSourceSearch: ObservableObject {
+         }
+         let query = query
+         do {
+-            let (runtime, _) = try await store.runtime(for: pin.sourceID)
+-            guard let info = try await CustomAudioSource.musicInfo(platform: pin.platform, query: query) else {
+-                CustomSourceResults.shared.record(query, pin, .failed(String(localized: "未在该平台找到这首歌")))
+-                return .notFound
+-            }
+-            let found = try await CustomAudioSource.ask(pin, info: info, runtime: runtime, query: query)
++            let (backend, _) = try await store.backend(for: pin.sourceID)
++            let found = try await CustomAudioSource.ask(pin, backend: backend, query: query, forDownload: allowsDownloadOnly)
++            if !allowsDownloadOnly && found.stream.url.scheme == "musiccore-download" { return .failed }
+             return found.reached ? .found : .failed
++        } catch AudioSourceMiss.noMatch {
++            CustomSourceResults.cache(pin, download: allowsDownloadOnly).record(query, pin, .failed(String(localized: "未在该平台找到这首歌")))
++            return .notFound
+         } catch is CancellationError {
+             return .failed
+         } catch {
+             let reason = PlaybackFailure.describe(error)
+             // `ask` keeps every answer about the song; anything else stays with this list.
+-            if CustomSourceResults.shared.outcome(query, pin) == nil { transient[key] = reason }
++            if CustomSourceResults.cache(pin, download: allowsDownloadOnly).outcome(query, pin) == nil { transient[key] = reason }
+             return .failed
+         }
+     }
+@@ -369,17 +472,24 @@ extension CustomAudioSource {
+         guard await CustomSourceStore.shared.sources.contains(where: { $0.id == pin.sourceID }) else {
+             throw AudioSourceMiss.noStream(String(localized: "音源「\(pin.sourceName)」已被删除"))
+         }
++        #if os(iOS)
++        if pin.sourceID == MusicCoreSource.id, let site = MusicCoreSite(code: pin.platform) {
++            _ = try await MusicCoreAccounts.shared.requestVersion(site)
++        }
++        #endif
+         let query = AudioSourceQuery(track: track)
+         var stream: AudioSourceStream
+         if let known = await CustomSourceResults.shared.found(query, pin), known.reached {
+             PlaybackDiagnostics.note("  reuse \(pin.sourceName)/\(pin.platform)/\(pin.token)")
+             stream = known.stream
+         } else {
+-            let (runtime, _) = try await CustomSourceStore.shared.runtime(for: pin.sourceID)
+-            guard let info = try await musicInfo(platform: pin.platform, query: query) else { throw AudioSourceMiss.noMatch }
+-            stream = try await ask(pin, info: info, runtime: runtime, query: query).stream
++            let (backend, _) = try await CustomSourceStore.shared.backend(for: pin.sourceID)
++            stream = try await ask(pin, backend: backend, query: query).stream
+         }
+         try Task.checkCancellation()
++        guard stream.url.scheme != "musiccore-download" else {
++            throw AudioSourceMiss.noStream(String(localized: "仅可下载，下载后可离线播放"))
++        }
+         stream.pin = pin
+         await CustomSourceResults.shared.choose(query, pin)
+         return try await ResolvedAudioSource(id: .custom, stream: stream).playable()
+diff --git a/Sources/Coda/Core/Storage/OfflineAudio.swift b/Sources/Coda/Core/Storage/OfflineAudio.swift
+index 3629289..5293829 100644
+--- a/Sources/Coda/Core/Storage/OfflineAudio.swift
++++ b/Sources/Coda/Core/Storage/OfflineAudio.swift
+@@ -82,6 +82,11 @@ struct OfflineAudioDescriptor: Codable, Equatable {
+ struct OfflineAudioResource {
+     let descriptor: OfflineAudioDescriptor
+     let url: URL
++    #if os(iOS)
++    var musicCoreTicket: String? = nil
++    var musicCoreFile: MusicCoreFile? = nil
++    var musicCoreHeaders: [String: String]? = nil
++    #endif
+ }
+ 
+ struct OfflineAudioRecord: Codable {
+diff --git a/Sources/Coda/Features/Pages/DownloadedMusicView.swift b/Sources/Coda/Features/Pages/DownloadedMusicView.swift
+index 1b364e9..0578ab4 100644
+--- a/Sources/Coda/Features/Pages/DownloadedMusicView.swift
++++ b/Sources/Coda/Features/Pages/DownloadedMusicView.swift
+@@ -403,6 +403,14 @@ struct TrackDownloadActions: View {
+ 
+     @ViewBuilder private var downloadBody: some View {
+         if let job, job.status == .complete {
++            #if os(iOS)
++            if let specs = job.musicCoreSpecs {
++                Menu("下载文件信息") {
++                    Text(specs)
++                    Text(job.musicCoreTagged == true ? "已写入标签" : "保留原文件")
++                }
++            }
++            #endif
+             Button(role: .destructive) { Task { await downloads.deleteLocalAudio(trackID: track.id) } } label: {
+                 actionLabel("移除下载", systemImage: "trash")
+             }
+diff --git a/Sources/Coda/Features/Shared/DownloadSourcePicker.swift b/Sources/Coda/Features/Shared/DownloadSourcePicker.swift
+index 581d367..2a096b6 100644
+--- a/Sources/Coda/Features/Shared/DownloadSourcePicker.swift
++++ b/Sources/Coda/Features/Shared/DownloadSourcePicker.swift
+@@ -31,16 +31,41 @@ struct DownloadSourcePicker: View {
+                     .padding(.vertical, 2)
+                 }
+                 Section {
++                    #if os(iOS)
++                    if search.sources.contains(where: { $0.id == MusicCoreSource.id }) {
++                        Button {
++                            let pin = CustomSourcePin(sourceID: MusicCoreSource.id, sourceName: MusicCoreSource.name,
++                                                      platform: "best", token: "hires")
++                            download(pin: pin, quality: .hires)
++                        } label: {
++                            LabeledContent("自动选择最高音质", value: "MusicCore")
++                                .contentShape(Rectangle())
++                        }
++                        .buttonStyle(.plain)
++                    }
++                    #endif
+                     Button { download(quality: settings.preferredDownloadQuality) } label: {
++                        #if os(iOS)
++                        automaticSourceRow
++                        #else
+                         LabeledContent("自动选择音源", value: settings.preferredDownloadQuality.displayName)
+                             .contentShape(Rectangle())
++                        #endif
+                     }
+                     .buttonStyle(.plain)
+                     DownloadQualityMenu(title: "按指定音质自动选择", showsIcon: false) { download(quality: $0) }
+                 } header: {
+                     Text("自动")
+                 } footer: {
++                    #if os(iOS)
++                    if search.sources.contains(where: { $0.id == MusicCoreSource.id }) {
++                        Text("最高音质会比较 MusicCore 已启用平台的实际音质。指定音质时按所选档位查找。")
++                    } else {
++                        Text("按音源列表顺序查找，与直接下载相同。")
++                    }
++                    #else
+                     Text("按音源列表顺序查找，与直接下载相同。")
++                    #endif
+                 }
+                 CustomSourceSections(search: search, bestPin: search.bestPin) { pin, found in
+                     download(pin: pin, quality: found.quality)
+@@ -69,6 +94,45 @@ struct DownloadSourcePicker: View {
+         .onDisappear { search.cancel() }
+     }
+ 
++    #if os(iOS)
++    private var originName: String {
++        let provider = AudioSourceQuery(track: track).origin
++        switch provider.rawValue {
++        case "qishui", "soda": return "汽水音乐"
++        case "netease": return "网易云音乐"
++        case "qq", "qqmusic": return "QQ 音乐"
++        case "kugou": return "酷狗音乐"
++        case "kuwo": return "酷我音乐"
++        case "bodian": return "波点音乐"
++        case "bilibili": return "哔哩哔哩"
++        default: return provider.name
++        }
++    }
++
++    private var automaticSourceRow: some View {
++        let quality = settings.preferredDownloadQuality
++        let platform = search.previewPlatform(for: quality)
++        let caption = platform.map { "预计 " + $0 } ?? ("原曲 " + originName)
++        return ViewThatFits(in: .horizontal) {
++            HStack(spacing: 8) {
++                Text("自动选择音源").fixedSize()
++                Spacer(minLength: 0)
++                Text(caption).font(.subheadline).foregroundStyle(.secondary).fixedSize()
++                Spacer(minLength: 0)
++                Text(quality.displayName).foregroundStyle(.secondary).fixedSize()
++            }
++            VStack(alignment: .leading, spacing: 3) {
++                Text("自动选择音源")
++                Text(caption + " · " + quality.displayName)
++                    .font(.subheadline).foregroundStyle(.secondary)
++            }
++        }
++        .frame(maxWidth: .infinity, alignment: .leading)
++        .contentShape(Rectangle())
++        .accessibilityElement(children: .combine)
++    }
++    #endif
++
+     private var subtitle: String {
+         [track.artistNames, track.album.name].filter { !$0.isEmpty }.joined(separator: " · ")
+     }
+@@ -123,6 +187,25 @@ struct CustomSourceSections: View {
+     private func candidateRow(_ row: DownloadSourceSearch.Row, platform: DownloadSourceSearch.Platform) -> some View {
+         let requested = CustomSourcePin.quality(token: row.pin.token)
+         let found: DownloadCandidateResult.Found? = if case .found(let value)? = row.result { value } else { nil }
++        #if os(iOS)
++        let actual = search.nativeOffer(row.pin)
++        #else
++        let actual: AudioQuality? = nil
++        #endif
++        var tierTitle = CustomSourcePin.tokenTitle(row.pin.token)
++        var shownDetail: String?
++        #if os(iOS)
++        if let actual, let found {
++            tierTitle = actual.quality.displayName
++            var items = [actual.Format.uppercased()]
++            if actual.Bits > 0 { items.append(String(actual.Bits) + " bit") }
++            if actual.Rate > 0 { items.append(String(format: "%g kHz", Double(actual.Rate) / 1000)) }
++            if actual.Kbps > 0 { items.append("约 " + String(actual.Kbps) + " kbps") }
++            items.append(ByteCountFormatter.string(fromByteCount: actual.Size, countStyle: .file))
++            if found.elapsed > 0 { items.append(String(format: "%.1f 秒", found.elapsed)) }
++            shownDetail = items.joined(separator: " · ")
++        }
++        #endif
+         let isCurrent = row.pin == currentPin
+         // The row that is playing stays visible as such even when its own
+         // check failed (a slow server, say): playback already reached it.
+@@ -137,8 +220,8 @@ struct CustomSourceSections: View {
+         return Button {
+             if let found { action(row.pin, found) } else if canAsk { search.query(row.pin) }
+         } label: {
+-            SourceOptionLabel(title: "\(platform.name) · \(CustomSourcePin.tokenTitle(row.pin.token))",
+-                              detail: detail, warning: Self.warning(row.result, requested: requested),
++            SourceOptionLabel(title: "\(platform.name) · \(tierTitle)",
++                              detail: shownDetail ?? detail, warning: shownDetail == nil ? Self.warning(row.result, requested: requested) : nil,
+                               isLoading: row.isQuerying, isAvailable: found != nil || isCurrent || canAsk,
+                               isBest: row.pin == bestPin, isCurrent: isCurrent)
+         }
