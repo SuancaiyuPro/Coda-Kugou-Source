@@ -4,8 +4,7 @@ import Security
 import SwiftUI
 import MusicCore
 
-/// Sign-ins used by the custom source. The Coda account manager and scripts
-/// cannot read these credentials.
+/// Credentials are separate from the Coda account manager.
 @MainActor
 final class MusicCoreAccounts: ObservableObject {
     static let shared = MusicCoreAccounts()
@@ -13,6 +12,8 @@ final class MusicCoreAccounts: ObservableObject {
     @Published private(set) var saved = Set<MusicCoreSite>()
     @Published private(set) var failed = Set<MusicCoreSite>()
     @Published private(set) var enabled = MusicCoreSource.enabledSites()
+    @Published private(set) var reports: [MusicCoreSite: String] = [:]
+    private var checked: [MusicCoreSite: Date] = [:]
     private var restored = Set<MusicCoreSite>()
     private var versions: [MusicCoreSite: UInt64] = [:]
 
@@ -63,6 +64,7 @@ final class MusicCoreAccounts: ObservableObject {
         UserDefaults.standard.set(enabled.map(\.rawValue).sorted(), forKey: MusicCoreSource.sitePreference)
         changed(site)
         CustomSourceStore.shared.refreshMusicCoreCapabilities()
+        if value { Task { await check(site) } }
     }
 
     func sourceChanged() {
@@ -71,6 +73,8 @@ final class MusicCoreAccounts: ObservableObject {
 
     private func changed(_ site: MusicCoreSite) {
         versions[site, default: 0] &+= 1
+        reports[site] = nil
+        checked[site] = nil
         CustomSourceResults.shared.clear(sourceID: MusicCoreSource.id, platform: site.code)
     }
 
@@ -82,8 +86,8 @@ final class MusicCoreAccounts: ObservableObject {
         try persist(site, raw: raw)
     }
 
-    func sodaFields() throws -> [String: String] {
-        var query = key(.soda)
+    func sodaFields(_ site: MusicCoreSite = .soda) throws -> [String: String] {
+        var query = key(site)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
@@ -95,13 +99,31 @@ final class MusicCoreAccounts: ObservableObject {
         return fields
     }
 
-    func saveNetease(_ confirmed: PlatformQRLogin.Confirmed) throws {
+    func saveQQ(_ confirmed: PlatformQRLogin.Confirmed, plugin: String) throws {
+        var fields = confirmed.credentials.filter { ["uin", "qm_keyst", "qqmusic_key"].contains($0.key) }
+        for pair in (confirmed.credentials["cookie"] ?? "").split(separator: ";") {
+            let parts = pair.split(separator: "=", maxSplits: 1).map { String($0).trimmingCharacters(in: .whitespaces) }
+            if parts.count == 2, ["uin", "qm_keyst", "qqmusic_key"].contains(parts[0]), fields[parts[0]] == nil {
+                fields[parts[0]] = parts[1]
+            }
+        }
+        guard let id = UInt64((fields["uin"] ?? "").drop(while: { $0 == "o" || $0 == "O" })), id > 0,
+              let key = ["qqmusic_key", "qm_keyst"].first(where: { fields[$0]?.isEmpty == false }),
+              let value = fields[key], value.utf8.count <= 8192,
+              value.utf8.allSatisfy({ (33...126).contains($0) && ![34, 44, 59, 92].contains($0) }) else {
+            throw MusicCoreError("QQ 音乐插件未返回有效账号和登录凭据，请更新插件")
+        }
+        let data = try JSONEncoder().encode(["uin": String(id), key: value, "plugin": plugin])
+        try persist(.qqmusic, raw: String(decoding: data, as: UTF8.self))
+    }
+
+    func saveNetease(_ confirmed: PlatformQRLogin.Confirmed, plugin: String) throws {
         guard let token = confirmed.credentials["MUSIC_U"],
               !token.isEmpty, token.utf8.count <= 8192,
               token.utf8.allSatisfy({ (33...126).contains($0) && ![34, 44, 59, 92].contains($0) }) else {
             throw MusicCoreError("网易云插件未返回有效登录凭据，请检查插件版本")
         }
-        let data = try JSONEncoder().encode(["music_u": token])
+        let data = try JSONEncoder().encode(["music_u": token, "plugin": plugin])
         try persist(.netease, raw: String(decoding: data, as: UTF8.self))
     }
 
@@ -137,6 +159,7 @@ final class MusicCoreAccounts: ObservableObject {
         failed.remove(site)
         saved.insert(site)
         changed(site)
+        Task { await check(site) }
     }
 
     func logout(_ site: MusicCoreSite) throws {
@@ -151,9 +174,35 @@ final class MusicCoreAccounts: ObservableObject {
         changed(site)
     }
 
+    private struct Report: Decodable, Sendable { let State, Member: String }
+
+    func check(_ site: MusicCoreSite, force: Bool = false) async {
+        guard saved.contains(site), enabled.contains(site), reports[site] != "检测中…",
+              force || Date().timeIntervalSince(checked[site] ?? .distantPast) > 300 else { return }
+        let version = versions[site]
+        reports[site] = "检测中…"
+        var result = "检测失败 · 登录状态未知"
+        do {
+            let fields = try sodaFields(site)
+            if site.supportsQR {
+                let raw = String(decoding: try JSONEncoder().encode(fields), as: UTF8.self)
+                let name = site.rawValue
+                let reply: Report = try await MusicCoreSource.read { ProbeCheckSession(name, raw) }
+                if reply.State == "valid" { result = "已登录 · " + (reply.Member.isEmpty ? "会员状态未知" : reply.Member) }
+                if reply.State == "invalid" { result = "登录已失效，请重新登录" }
+            } else {
+                result = try await MusicCoreSoda.check(site, fields)
+            }
+        } catch {}
+        guard versions[site] == version else { return }
+        if Task.isCancelled { reports[site] = nil; return }
+        reports[site] = result
+        checked[site] = Date()
+    }
+
     func status(_ site: MusicCoreSite) -> String {
-        if failed.contains(site) { return "请重新扫码" }
-        if saved.contains(site) { return "已保存登录" }
+        if failed.contains(site) { return "请重新登录" }
+        if saved.contains(site) { return reports[site] ?? "已保存 · 未检测" }
         return (site.supportsLogin) ? "未登录" : "游客模式"
     }
 }
@@ -220,12 +269,12 @@ final class MusicCoreSettingsSession: ObservableObject {
 
     func beginPlugin(_ site: MusicCoreSite) throws {
         stop()
-        guard site == .netease || site == .soda else { throw CancellationError() }
-        let provider: MusicProvider = site == .netease ? .netease : .qishui
+        guard site == .netease || site == .soda || site == .qqmusic else { throw CancellationError() }
+        let provider: MusicProvider = site == .netease ? .netease : (site == .qqmusic ? .qq : .qishui)
         guard provider.isAvailable else {
             throw MusicCoreError("请先在 Coda 设置的插件页面安装并启用" + site.name + "插件")
         }
-        let plugin = site == .soda ? (try MusicCoreSoda.loginIdentity()) : ""
+        let plugin = try MusicCoreSoda.loginIdentity(provider)
         pluginSession.select(provider)
         let page = pluginSession.login(for: provider)
         guard page is ScriptQRLogin else {
@@ -240,9 +289,11 @@ final class MusicCoreSettingsSession: ObservableObject {
             page.method = .web
         }
         pluginSession.musicCoreSave = { actual, confirmed in
-            guard actual == provider else { throw CancellationError() }
+            guard actual == provider, try MusicCoreSoda.loginIdentity(provider) == plugin else { throw CancellationError() }
             if site == .netease {
-                try MusicCoreAccounts.shared.saveNetease(confirmed)
+                try MusicCoreAccounts.shared.saveNetease(confirmed, plugin: plugin)
+            } else if site == .qqmusic {
+                try MusicCoreAccounts.shared.saveQQ(confirmed, plugin: plugin)
             } else {
                 try MusicCoreAccounts.shared.saveSoda(confirmed, plugin: plugin)
             }
@@ -335,7 +386,7 @@ struct MusicCoreSettings: View {
                         Section {
                             ForEach(MusicCoreSite.allCases) { site in platform(site) }
                         } footer: {
-                            Text("平台开关只用于 MusicCore 匹配音频。汽水登录和网易云网页登录由已安装的对应插件提供，不会切换 Coda 主账号。MusicCore 登录凭证仅保存在本机钥匙串。")
+                            Text("平台开关只用于 MusicCore 匹配音频。QQ 音乐、汽水登录和网易云网页登录由已安装的对应插件提供，不会切换 Coda 主账号。MusicCore 登录凭证仅保存在本机钥匙串。")
                         }
                     }
                 }
@@ -354,7 +405,10 @@ struct MusicCoreSettings: View {
             .alert("账号操作失败", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
                 Button("好", role: .cancel) { error = nil }
             } message: { Text(error ?? "") }
-            .task { accounts.restoreAll() }
+            .task {
+                accounts.restoreAll()
+                for site in MusicCoreSite.allCases where !Task.isCancelled { await accounts.check(site) }
+            }
         }
     }
 
@@ -369,8 +423,8 @@ struct MusicCoreSettings: View {
             }
             if site.supportsLogin {
                 HStack(spacing: 16) {
-                    if site == .soda {
-                        Button(accounts.saved.contains(site) ? "重新登录" : "登录汽水音乐") {
+                    if site == .soda || site == .qqmusic {
+                        Button(accounts.saved.contains(site) ? "重新登录" : "登录" + site.name) {
                             do { try session.beginPlugin(site) } catch { self.error = error.localizedDescription }
                         }
                     } else if site.supportsQR {
@@ -380,6 +434,10 @@ struct MusicCoreSettings: View {
                         Button(accounts.saved.contains(site) ? "重新网页登录" : "网页登录") {
                             do { try session.beginPlugin(site) } catch { self.error = error.localizedDescription }
                         }
+                    }
+                    if accounts.saved.contains(site), accounts.enabled.contains(site) {
+                        Button("检测") { Task { await accounts.check(site, force: true) } }
+                            .disabled(accounts.reports[site] == "检测中…")
                     }
                     if accounts.saved.contains(site) || accounts.failed.contains(site) {
                         Button("退出本机", role: .destructive) {

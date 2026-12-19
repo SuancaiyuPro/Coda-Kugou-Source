@@ -16,6 +16,7 @@ import (
     "github.com/liuran001/MusicBot-Go/plugins/kugou"
     "github.com/liuran001/MusicBot-Go/plugins/soda"
     "github.com/liuran001/MusicBot-Go/plugins/netease"
+    "github.com/liuran001/MusicBot-Go/plugins/qqmusic"
 )
 
 // Sign-ins use isolated clients. Only a confirmed session committed by the
@@ -44,6 +45,7 @@ func SessionVersion(name string) int64 {
 
 func credentialsOK(name string,d map[string]string)bool{
     switch name {
+    case "qqmusic":return qqCookie(d)!=""
     case "soda":return validSodaSession(d["sessionid"])
     case "netease":return d["music_u"]!=""
     case "kugou":return d["concept_token"]!="" && d["concept_user_id"]!=""
@@ -55,6 +57,10 @@ func credentialsOK(name string,d map[string]string)bool{
 func makeClient(name string,d map[string]string,save func(map[string]string)error) adapter {
     l:=silent{}
     switch name {
+    case "qqmusic":
+        cookie:=qqCookie(d)
+        if cookie==""{return nil}
+        return qqmusic.NewPlatform(qqmusic.NewClient(cookie,10*time.Second,l,false,0,nil))
     case "soda":
         if !credentialsOK(name,d){return nil}
         return soda.NewPlatform(soda.NewClient("sessionid="+d["sessionid"],10*time.Second,l))

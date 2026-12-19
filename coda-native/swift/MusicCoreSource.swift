@@ -35,7 +35,7 @@ enum MusicCoreSite: String, CaseIterable, Identifiable, Sendable {
     }
 
     var supportsQR: Bool { self == .kugou || self == .bilibili }
-    var supportsLogin: Bool { supportsQR || self == .netease || self == .soda }
+    var supportsLogin: Bool { supportsQR || self == .netease || self == .soda || self == .qqmusic }
     var loginApp: String { self == .kugou ? "酷狗概念版" : name }
 
     var tokens: [String] {

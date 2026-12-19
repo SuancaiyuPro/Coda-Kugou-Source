@@ -17,12 +17,80 @@ enum MusicCoreSoda {
         return Data(hash.finalize()).base64EncodedString()
     }
 
-    static func loginIdentity() throws -> String {
-        guard let platform = MusicProvider.qishui.platform as? ScriptPlatform else {
-            throw MusicCoreError("请启用汽水插件")
+    static func loginIdentity(_ provider: MusicProvider = .qishui) throws -> String {
+        guard let platform = provider.platform as? ScriptPlatform else {
+            throw MusicCoreError("请启用对应的登录插件")
         }
         let data = try Data(contentsOf: platform.runtime.directory.appendingPathComponent(platform.manifest.main))
         return try identity(platform, script: data)
+    }
+
+    static func check(_ site: MusicCoreSite, _ saved: [String: String]) async throws -> String {
+        let provider: MusicProvider
+        let hosts: [String]
+        switch site {
+        case .netease:
+            provider = .netease
+            hosts = ["music.163.com", "interface.music.163.com", "interface3.music.163.com"]
+        case .qqmusic:
+            provider = .qq
+            hosts = ["u.y.qq.com", "c.y.qq.com", "y.qq.com", "i.y.qq.com"]
+        case .soda:
+            provider = .qishui
+            hosts = ["api.qishui.com", "beta-luna.douyin.com"]
+        default: throw CancellationError()
+        }
+        guard provider.isAvailable, let platform = provider.platform as? ScriptPlatform else { return "已保存 · 请启用登录插件" }
+        let script = try Data(contentsOf: platform.runtime.directory.appendingPathComponent(platform.manifest.main))
+        var fields = saved
+        guard fields.removeValue(forKey: "plugin") == (try identity(platform, script: script)) else {
+            return "已保存 · 重新登录后可检测"
+        }
+        if site == .netease { fields = ["MUSIC_U": saved["music_u"] ?? ""] }
+        guard platform.has("auth@1", "validate") || platform.has("auth@1", "getProfile") else {
+            return "已保存 · 插件不支持检测"
+        }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var manifest = platform.manifest
+        manifest.main = "source.js"
+        manifest.secrets = []
+        // Intersect with installed permissions. Never let a remote signer
+        // receive account headers, even if the plugin normally permits it.
+        manifest.hosts = hosts.filter { platform.manifest.allows(host: $0) }
+        manifest.permissions = manifest.permissions?.filter { $0 == "net" }
+        try script.write(to: dir.appendingPathComponent(manifest.main))
+        let runtime = PluginRuntime(manifest: manifest, directory: dir, dataDirectory: dir, legacyKeys: [], protocolClasses: [SodaRejectHTTP.self])
+        defer { runtime.stop() }
+        let source = platform.source.id
+        try await runtime.start()
+        func call(_ method: String) async throws -> JSONValue {
+            try Task.checkCancellation()
+            return try await runtime.invoke(source: source, capability: "auth@1", member: method, [.from(fields)], timeout: 12)
+        }
+        do {
+            if platform.has("auth@1", "restoreSession") { _ = try await call("restoreSession") }
+            var valid = false
+            if platform.has("auth@1", "validate") {
+                let v = try await call("validate")
+                let state = v.string ?? v["status"]?.string
+                if state == "invalid" { return "登录已失效，请重新登录" }
+                valid = state == "valid"
+            }
+            if !valid, platform.has("auth@1", "getProfile") {
+                let profile = try await call("getProfile")
+                valid = profile["userId"]?.string?.isEmpty == false
+            }
+            guard valid else { return "已保存 · 登录状态未知" }
+        } catch let error as PluginError where error.code == "auth-required" {
+            return "登录已失效，请重新登录"
+        }
+        var member = MusicMembership.unknown
+        if platform.has("auth@1", "getMembership"), let v = try? await call("getMembership") {
+            member = MusicMembership(rawValue: v.string ?? v["name"]?.string ?? "") ?? (v["isMember"]?.bool == false ? .none : .unknown)
+        }
+        return "已登录 · " + member.rawValue
     }
 
     static func resolve(id: String, tier: String, duration: Int64, version: UInt64) async throws -> MusicCoreOffer {
