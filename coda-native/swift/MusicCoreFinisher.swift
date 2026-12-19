@@ -91,6 +91,9 @@ actor MusicCoreFinisher {
         }
         let file = folder.appendingPathComponent("track." + ext)
         let raw = updated(size, original)
+        guard embed, ["mp3","flac","m4a"].contains(ext) else {
+            return Output(url: input, descriptor: raw, specs: specs(input), tagged: false)
+        }
         do {
             try fm.createDirectory(at: folder, withIntermediateDirectories: false)
             try fm.copyItem(at: input, to: file)
@@ -99,7 +102,7 @@ actor MusicCoreFinisher {
         }
         let before = specs(file)
         let fallback = Output(url: input, descriptor: raw, specs: before, tagged: false)
-        guard embed, ["mp3","flac","m4a"].contains(ext), let before else { return fallback }
+        guard let before else { return fallback }
         try Task.checkCancellation()
         if let artwork { cover(artwork, to: folder.appendingPathComponent("cover.jpg")) }
         guard let data = try? JSONEncoder().encode(tags),

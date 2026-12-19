@@ -2,7 +2,7 @@
 
 为 iPhone 和 iPad 上的 [Coda](https://github.com/Wow-CaiCai/Coda) 增加本机多平台下载。MusicCore 在设备上运行 [MusicBot-Go](https://github.com/liuran001/MusicBot-Go) 的下载组件，通过 Coda 的「自定义源管理」配置。无需自建服务器、配置数据库或导入音源脚本。
 
-**当前版本 0.3.17（47）** · iOS / iPadOS 16.0 及以上 · arm64 真机 · 未签名 IPA
+**当前版本 0.3.18（48）** · iOS / iPadOS 16.0 及以上 · arm64 真机 · 未签名 IPA
 
 ## 安装与首次下载
 

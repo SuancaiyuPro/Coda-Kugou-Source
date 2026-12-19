@@ -52,7 +52,7 @@ enum MusicCoreDownload {
         }
         let status = ProbeBegin(ticket, directory.path)
         guard status == "running" else { throw MusicCoreError(status: status) }
-        defer { ProbeCancel(ticket); ProbeForget(ticket) }
+        defer { ProbeReleaseTransfer(ticket) }
         while true {
             try Task.checkCancellation()
             let progress = try JSONDecoder().decode(Progress.self, from: Data(ProbeProgress(ticket).utf8))

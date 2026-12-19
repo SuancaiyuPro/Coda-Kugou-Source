@@ -492,3 +492,42 @@ replace(results, "        case .failed: expiry = now.addingTimeInterval(Self.fai
             #else
             expiry = now.addingTimeInterval(Self.failureLifetime)
             #endif""")
+
+# Keep Coda's existing script cache. Only MusicCore downloads need a
+# separate namespace because playback and downloads ask different APIs.
+replace(results, "    static let shared = CustomSourceResults()", """    static let shared = CustomSourceResults()
+    static let downloads = CustomSourceResults()
+
+    static func cache(_ pin: CustomSourcePin, download: Bool) -> CustomSourceResults {
+        #if os(iOS)
+        if download && pin.sourceID == MusicCoreSource.id { return downloads }
+        #endif
+        return shared
+    }""")
+replace(results, "    private struct Key: Hashable {", """    private struct Key: Hashable {
+        let nativeQuery: AudioSourceQuery?""")
+replace(results, "        Key(song: song(query), sourceID:", """        #if os(iOS)
+        let native = pin.sourceID == MusicCoreSource.id ? query : nil
+        #else
+        let native: AudioSourceQuery? = nil
+        #endif
+        return Key(nativeQuery: native, song: song(query), sourceID:""")
+replace(results, "!(key.song == song && key.sourceID", "!(key.song == song && (key.nativeQuery == nil || key.nativeQuery == query) && key.sourceID")
+replace(audio, "                (CustomSourceResults.shared.outcome(query, pin), CustomSourceResults.shared.hasFailedPlaying(query, pin),",
+"""                let cache = CustomSourceResults.cache(pin, download: allowsDownloadOnly)
+                return (cache.outcome(query, pin), cache.hasFailedPlaying(query, pin),""")
+for outcome in [".found(answer)", ".failed(reason)"]:
+    replace(audio, f"CustomSourceResults.shared.record(query, pin, {outcome})",
+            f"CustomSourceResults.cache(pin, download: forDownload).record(query, pin, {outcome})")
+replace(picker, "        observers.append(CustomSourceResults.shared.$revision.dropFirst()", """        if allowsDownloadOnly {
+            observers.append(CustomSourceResults.downloads.$revision.dropFirst()
+                .receive(on: DispatchQueue.main).sink { [weak self] _ in self?.refresh() })
+        }
+        observers.append(CustomSourceResults.shared.$revision.dropFirst()""")
+replace(picker, "        let results = CustomSourceResults.shared\n", "")
+replace(picker, "                        var row = Row(pin: pin,", """                        let results = CustomSourceResults.cache(pin, download: allowsDownloadOnly)
+                        var row = Row(pin: pin,""")
+for call in ['found(query, pin)?.musicCore', 'outcome(query, pin) == nil', 'record(query, pin, .failed(String(localized: "未在该平台找到这首歌")))']:
+    replace(picker, 'CustomSourceResults.shared.' + call, 'CustomSourceResults.cache(pin, download: allowsDownloadOnly).' + call)
+replace(picker, 'CustomSourceResults.shared.found(query, row.pin)', 'CustomSourceResults.cache(row.pin, download: true).found(query, row.pin)')
+replace(download, 'CustomSourceResults.shared.found(query, pin), known.musicCore', 'CustomSourceResults.downloads.found(query, pin), known.musicCore')

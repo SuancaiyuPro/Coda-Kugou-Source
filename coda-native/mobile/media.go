@@ -212,6 +212,7 @@ func probePrefix(body io.Reader,count,limit int64)([]byte,error){
 }
 
 func inspectMedia(ctx context.Context,info platform.DownloadInfo,raw string,duration int64,soda bool)(*resolved,error){
+    if info.ExpiresAt!=nil && !info.ExpiresAt.After(time.Now()){return nil,issue("expired")}
     end:=sampleSize-1
     if soda {end=512*1024-1}
     if info.MaxChunkSize>0 && info.MaxChunkSize<=end {end=info.MaxChunkSize-1}
@@ -235,7 +236,8 @@ func inspectMedia(ctx context.Context,info platform.DownloadInfo,raw string,dura
     o,err:=describe(header,size,duration,info)
     if err!=nil{return nil,err}
     exp:=time.Now().Add(12*time.Minute)
-    if info.ExpiresAt!=nil && info.ExpiresAt.After(time.Now()) && info.ExpiresAt.Before(exp) {exp=*info.ExpiresAt}
+    if info.ExpiresAt!=nil && info.ExpiresAt.Before(exp) {exp=*info.ExpiresAt}
+    if !exp.After(time.Now()){return nil,issue("expired")}
     return &resolved{offer:o,info:info,link:raw,expires:exp,prefixBytes:len(header)},nil
 }
 
@@ -257,6 +259,7 @@ func checkKuwoFLAC(ctx context.Context, info platform.DownloadInfo, raw string, 
     o.DownloadOnly=true
     exp:=time.Now().Add(10*time.Minute)
     if info.ExpiresAt!=nil && info.ExpiresAt.Before(exp) {exp=*info.ExpiresAt}
+    if !exp.After(time.Now()){return nil,issue("expired")}
     return &resolved{offer:o,info:info,link:raw,expires:exp,prefixBytes:len(head)},nil
 }
 

@@ -85,6 +85,29 @@ func activate(name string,p adapter){
     cache.Unlock()
 }
 
+// Swift serializes prepare, Keychain write and commit on the main actor.
+type pendingAccount struct { name string; client adapter }
+var pendingAccounts sync.Map
+
+func PrepareAccount(name,raw string)(handle string){
+    defer func(){if recover()!=nil {handle=""}}()
+    var d map[string]string
+    if len(raw)>65536||json.Unmarshal([]byte(raw),&d)!=nil||!credentialsOK(name,d){return ""}
+    p:=makeClient(name,d,nil)
+    if p==nil{return ""}
+    var id [16]byte
+    if _,err:=rand.Read(id[:]);err!=nil{return ""}
+    handle=hex.EncodeToString(id[:])
+    pendingAccounts.Store(handle,pendingAccount{name,p})
+    return handle
+}
+func FinishAccount(handle string,commit bool){
+    if v,ok:=pendingAccounts.LoadAndDelete(handle);ok && commit {
+        item:=v.(pendingAccount)
+        activate(item.name,item.client)
+    }
+}
+
 func RestoreAccount(name,raw string)(ok bool){
     defer func(){if recover()!=nil {ok=false}}()
     var d map[string]string

@@ -23,6 +23,23 @@ python3 - <<'PY'
 from pathlib import Path
 # Leave playback on the pinned adapter. Only an explicit download can ask
 # for exhigh. Retry higher once on an empty successful response.
+kg=Path("plugins/kugou/concept_client.go")
+code=kg.read_text()
+anchor="vipQuery, _ := c.defaultQuery(state, time.Now(), false)"
+assert code.count(anchor)==1
+code=code.replace(anchor,"""if CodaExpired(userResp.Status,userResp.Error) || CodaExpired(userResp.Status,userResp.Message) {
+        return nil,nil,errCodaExpired
+    }
+    """+anchor)
+anchor="""&vipResp); err != nil {
+		return nil, nil, err
+	}
+	user := &conceptUserDetailData"""
+assert code.count(anchor)==1
+kg.write_text(code.replace(anchor,"""&vipResp); err != nil || vipResp.ErrCode!=0 {
+        vipResp.Data=nil
+    }
+    user := &conceptUserDetailData"""))
 ne=Path("plugins/netease/platform.go")
 src=ne.read_text()
 signature="func (n *NeteasePlatform) GetDownloadInfo(ctx context.Context, trackID string, quality platform.Quality) (*platform.DownloadInfo, error) {"

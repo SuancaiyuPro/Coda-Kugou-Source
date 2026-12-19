@@ -66,7 +66,7 @@ func CheckSession(name,raw string)(out string){
     switch name {
     case "bilibili":report=checkNav(ctx,d["cookie"])
     case "kugou":
-        if ok,member:=kugou.CodaCheck(ctx,silent{},d);ok {report=sessionReport{"valid",member}}
+        report.State,report.Member=kugou.CodaCheck(ctx,silent{},d)
     }
     b,_:=json.Marshal(report)
     return string(b)

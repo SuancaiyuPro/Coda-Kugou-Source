@@ -162,3 +162,9 @@ func saveKuwoFLAC(ctx context.Context, r *resolved, path string, j *job) error {
     j.done.Store(r.Size)
     return nil
 }
+
+// The owner releases its slot synchronously, even while the worker is
+// unwinding. Each attempt writes in a new directory and owns its own job.
+func ReleaseTransfer(key string) {
+    if v,ok:=jobs.LoadAndDelete(key);ok {v.(*job).cancel()}
+}

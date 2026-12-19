@@ -7,6 +7,10 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 test -d source/MusicCore.xcframework
 python3 coda-native/apply.py source
+sed "s/^#if os(iOS)/#if true/;s/^[[:space:]]*#if os(iOS)/#if true/" source/Sources/Coda/Core/Player/AudioSources/CustomSource/CustomSourceResults.swift > "$TMP/results.swift"
+cat coda-native/cache-tests.swift "$TMP/results.swift" > "$TMP/CacheTests.swift"
+xcrun swiftc -parse-as-library "$TMP/CacheTests.swift" -o "$TMP/cache-tests"
+"$TMP/cache-tests"
 cat coda-native/swift/MusicCoreRanking.swift coda-native/swift/MusicCoreNaming.swift coda-native/quality-tests.swift > "$TMP/main.swift"
 xcrun swift "$TMP/main.swift"
 xcrun swiftc -parse-as-library coda-native/swift/MusicCoreProbePool.swift coda-native/probe-tests.swift -o "$TMP/probe-tests"
@@ -22,7 +26,7 @@ xcodebuild -workspace ios/CodaIOS.xcworkspace -scheme CodaIOS -configuration Rel
   -destination 'generic/platform=iOS' -derivedDataPath "$DD" \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_ENTITLEMENTS= DEVELOPMENT_TEAM= \
   CODA_BUNDLE_IDENTIFIER=app.suancaiyupro.codamusiccore 'CODA_APP_NAME=Coda MC' \
-  MARKETING_VERSION=0.3.17 CURRENT_PROJECT_VERSION=47 \
+  MARKETING_VERSION=0.3.18 CURRENT_PROJECT_VERSION=48 \
   'OTHER_LDFLAGS=$(inherited) -framework Security -framework SystemConfiguration' \
   build > "$TMP/build.log" 2>&1 || {
     (grep -E 'error:|[Uu]ndefined symbols|incompatible|^ld:|BUILD FAILED' "$TMP/build.log" | cut -c1-350 | sort -u | head -65) || :
@@ -50,12 +54,12 @@ otool -L "$BIN" > "$TMP/libs.txt"
 if grep -q 'MusicCore.framework/' "$TMP/libs.txt"; then echo "Dynamic dependency unexpected";exit 1;fi
 LC_ALL=C grep -aq 'MusicBot-Go/mcprobe' "$BIN"
 echo 'Verified statically linked MusicCore'
-zip -qry "$ROOT/dist/Coda-MusicCore-0.3.17-unsigned.ipa" Payload
-unzip -tq "$ROOT/dist/Coda-MusicCore-0.3.17-unsigned.ipa"
+zip -qry "$ROOT/dist/Coda-MusicCore-0.3.18-unsigned.ipa" Payload
+unzip -tq "$ROOT/dist/Coda-MusicCore-0.3.18-unsigned.ipa"
 cd "$ROOT"
 cd dist
 {
-  shasum -a 256 Coda-MusicCore-0.3.17-unsigned.ipa
+  shasum -a 256 Coda-MusicCore-0.3.18-unsigned.ipa
   echo "Coda revision: $(git -C ../source rev-parse HEAD)"
   echo "Custom source revision: $(git -C .. rev-parse HEAD)"
   cat GoTests.txt

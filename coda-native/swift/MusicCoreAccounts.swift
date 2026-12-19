@@ -76,6 +76,7 @@ final class MusicCoreAccounts: ObservableObject {
         reports[site] = nil
         checked[site] = nil
         CustomSourceResults.shared.clear(sourceID: MusicCoreSource.id, platform: site.code)
+        CustomSourceResults.downloads.clear(sourceID: MusicCoreSource.id, platform: site.code)
     }
 
     func save(_ site: MusicCoreSite, handle: String) throws {
@@ -141,6 +142,8 @@ final class MusicCoreAccounts: ObservableObject {
     }
 
     private func persist(_ site: MusicCoreSite, raw: String) throws {
+        let handle = ProbePrepareAccount(site.rawValue, raw)
+        guard !handle.isEmpty else { throw MusicCoreError("新会话无法恢复，原登录状态未更改") }
         let query = key(site)
         let attributes: [String: Any] = [
             kSecValueData as String: Data(raw.utf8),
@@ -150,11 +153,8 @@ final class MusicCoreAccounts: ObservableObject {
         if result == errSecItemNotFound {
             result = SecItemAdd(query.merging(attributes) { _, new in new } as CFDictionary, nil)
         }
+        ProbeFinishAccount(handle, result == errSecSuccess)
         guard result == errSecSuccess else { throw MusicCoreError("本机钥匙串保存失败（\(result)）") }
-        guard ProbeRestoreAccount(site.rawValue, raw) else {
-            try logout(site)
-            throw MusicCoreError("平台会话无法恢复，请重新扫码")
-        }
         restored.insert(site)
         failed.remove(site)
         saved.insert(site)
