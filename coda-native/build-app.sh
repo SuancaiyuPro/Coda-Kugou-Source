@@ -13,6 +13,8 @@ git -C "$VENDOR" remote add origin https://github.com/91vrvd/Coda.git
 git -C "$VENDOR" fetch --depth=1 --no-tags --filter=blob:none origin e443c6414053b45e56edd633528bbd9b2c3173db
 git -C "$VENDOR" checkout FETCH_HEAD -- Sources/Coda/Core/Recognition Sources/Coda/Core/Storage/MergedCollectionStore.swift Sources/Coda/Core/System/DisplayRefreshPolicy.swift Sources/Coda/Features/Player/{RippleCoverTransition,NowPlayingFluidBackground}.swift
 python3 coda-native/experience.py source "$VENDOR/Sources/Coda"
+python3 coda-native/experience-tests.py source > "$TMP/ExperienceTests.swift"
+xcrun swift "$TMP/ExperienceTests.swift"
 cp coda-native/Enhancements.md source/ThirdPartyNotices/
 sed "s/^#if os(iOS)/#if true/;s/^[[:space:]]*#if os(iOS)/#if true/" source/Sources/Coda/Core/Player/AudioSources/CustomSource/CustomSourceResults.swift > "$TMP/results.swift"
 cat coda-native/cache-tests.swift "$TMP/results.swift" > "$TMP/CacheTests.swift"

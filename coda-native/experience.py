@@ -118,3 +118,32 @@ p.write_text(p.read_text().replace('SettingsPageForm {','''SettingsPageForm {
             MCExperienceSection()
             #endif''',1))
 shutil.copyfile(Path(__file__).with_name('Experience.swift'),src/'Features/Experience.swift')
+
+# Cancel an old probe even if the HTTP request completed after cancellation.
+edit(song,'if let errMsg { lastNetworkError = errMsg }','guard !Task.isCancelled, self.sessionToken == token else { return }\n                    if let errMsg { lastNetworkError = errMsg }')
+edit(song,'let token = sessionToken\n        let remaining', 'stop()\n        let token = sessionToken\n        let remaining')
+edit(song,'try audioSession.setActive(true)\n                    self.didActivateAudioSession = true','self.didActivateAudioSession = true\n                    try audioSession.setActive(true)')
+edit(m,'account.$libraryRevision','''account.$sessionRevision
+            .dropFirst().receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.rebuildMergedTracksFromCache()
+                self?.scheduleAutoSync(force: true)
+            }
+            .store(in: &cancellables)
+
+        account.$libraryRevision''')
+edit(m,'func togglePlaylist(_ ref: MergedPlaylistRef) {','''func togglePlaylist(_ ref: MergedPlaylistRef) {
+        guard owner == Self.scope else { rebuildMergedTracksFromCache(); return }''')
+edit(m,'func resetToDefaultLikedOnly() {','func resetToDefaultLikedOnly() {\n        checkOwner()')
+edit(m,'let effective = effectiveSelectedSources()\n        activeSources = effective','''let effective = effectiveSelectedSources()
+        if effective.map(\\.id) != activeSources.map(\\.id) {
+            activeSyncTask?.cancel()
+            syncGeneration &+= 1
+            isSyncing = false
+        }
+        activeSources = effective''')
+edit(m,'if sources.isEmpty {\n            activeSources = []','''if sources.isEmpty {
+            activeSyncTask?.cancel()
+            syncGeneration &+= 1
+            isSyncing = false
+            activeSources = []''')
