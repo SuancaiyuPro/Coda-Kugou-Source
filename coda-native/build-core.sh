@@ -78,10 +78,25 @@ edit('media','if e==nil{return encode(publish(res))}',"""if e==nil{
 PY
 python3 "$ROOT/coda-native/soda_mobile.py"
 gofmt -w plugins/netease/platform.go plugins/soda/client.go mcprobe/*.go plugins/kugou/coda_source.go
+# Use the pinned upstream tag writer in interpreter mode on iOS (no JIT).
+go mod download go.senan.xyz/taglib@v0.14.0
+cp -R "$(go env GOMODCACHE)/go.senan.xyz/taglib@v0.14.0" "$TMP/taglib"
+chmod -R u+w "$TMP/taglib"
+python3 - <<'PY'
+from pathlib import Path
+import os
+p=Path(os.environ["TMP"])/"taglib/taglib.go"
+src=p.read_text()
+assert src.count("wazero.NewRuntimeConfig()")==1
+p.write_text(src.replace("wazero.NewRuntimeConfig()", "wazero.NewRuntimeConfigInterpreter()"))
+PY
+go mod edit -replace="go.senan.xyz/taglib=$TMP/taglib"
 go get -tool "golang.org/x/mobile/cmd/gobind@$MOBILE" "golang.org/x/mobile/cmd/gomobile@$MOBILE"
 go install golang.org/x/mobile/cmd/{gomobile,gobind}
 PROBE_LIVE=0 go test -mod=mod -v -count=1 ./mcprobe | tee "$ROOT/dist/GoTests.txt"
 cp LICENSE "$ROOT/dist/MusicBot-LICENSE.txt"
+echo "go-taglib v0.14.0 (LGPL-2.1), modified to use wazero interpreter. Source: https://github.com/sentriz/go-taglib/tree/v0.14.0 . Bundled TagLib v2.1.1: https://github.com/taglib/taglib/tree/v2.1.1" >> "$ROOT/dist/MusicBot-LICENSE.txt"
+cat "$TMP/taglib/LICENSE" >> "$ROOT/dist/MusicBot-LICENSE.txt"
 echo "Building native framework"
 XC="$ROOT/source/MusicCore.xcframework"
 rm -rf "$TMP/MusicCore.xcframework"

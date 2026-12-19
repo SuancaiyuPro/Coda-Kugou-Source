@@ -25,3 +25,11 @@ precondition(!MusicCoreFile.canFallback(automatic: false, failures: 0, retryable
 precondition(!MusicCoreFile.canFallback(automatic: true, failures: 0, retryable: false))
 precondition(try! JSONDecoder().decode(MusicCoreFile.self, from: JSONEncoder().encode(file)) == file)
 print("MusicCore fallback tests passed")
+func named(_ pattern: String) -> String {
+    MusicCoreNaming.name(pattern, title: "A{歌手}", artist: "B", album: "C", platform: "D", quality: "E")
+}
+precondition(named("{歌名} - {歌手} [{专辑}]") == "A{歌手} - B [C]")
+precondition(named("{平台}_{歌名}_{音质}") == "D_A{歌手}_E")
+precondition(named("{错误}") == "B - A{歌手}")
+precondition(named("{专辑}") == "B - A{歌手}")
+print("MusicCore naming tests passed")

@@ -189,3 +189,99 @@ replace(manager, "        let delays: [Duration] = [.seconds(1), .seconds(2), .s
         }
         #endif
         let delays: [Duration] = [.seconds(1), .seconds(2), .seconds(4)]""")
+
+# Finish only MusicCore files. Existing scripts retain their original import.
+replace(models, "    var musicCoreAutomatic: Bool?", """    var musicCoreAutomatic: Bool?
+    var musicCoreSpecs: String?
+    var musicCoreTagged: Bool?""")
+replace(models, "        musicCoreAutomatic = nil", """        musicCoreAutomatic = nil
+        musicCoreSpecs = nil
+        musicCoreTagged = nil""")
+replace(manager, "            if let ticket = resource.musicCoreTicket {", """            if let ticket = resource.musicCoreTicket {
+                fetchMetadata(job)""")
+replace(manager, """        try await store.importDownload(at: audio, descriptor: descriptor, name: Self.fileName(for: job.track))
+        if current(job) {
+            await complete(job: job, descriptor: descriptor)
+            fetchMetadata(job)
+        } else { try? await store.remove(id: descriptor.identity.id) }""", """        let saved = try await importMusicCore(audio, job: job, descriptor: descriptor)
+        if current(job) {
+            await complete(job: job, descriptor: saved)
+            fetchMetadata(job)
+        } else { try? await store.remove(id: saved.identity.id) }""")
+replace(manager, """                try await store.importDownload(at: transport.inbox.appendingPathComponent(receipt.fileName), descriptor: descriptor,
+                                               name: Self.fileName(for: job.track))
+                if current(job) { await complete(job: job, descriptor: descriptor) }
+                else { try? await store.remove(id: descriptor.identity.id) }""", """                let input = transport.inbox.appendingPathComponent(receipt.fileName)
+                var saved = descriptor
+                #if os(iOS)
+                if job.musicCoreFile != nil {
+                    saved = try await importMusicCore(input, job: job, descriptor: descriptor)
+                } else {
+                    try await store.importDownload(at: input, descriptor: descriptor, name: Self.fileName(for: job.track))
+                }
+                #else
+                try await store.importDownload(at: input, descriptor: descriptor, name: Self.fileName(for: job.track))
+                #endif
+                if current(job) { await complete(job: job, descriptor: saved) }
+                else { try? await store.remove(id: saved.identity.id) }""")
+replace(manager, "    private func receiveMusicCore(_ job:", '''    private func importMusicCore(_ input: URL, job: DownloadJob,
+                                 descriptor: OfflineAudioDescriptor) async throws -> OfflineAudioDescriptor {
+        guard current(job), let i = index(job.id), let file = catalog.jobs[i].musicCoreFile else { throw CancellationError() }
+        let track = job.track
+        let embed = UserDefaults.standard.object(forKey: "musiccore.embedTags") as? Bool ?? true
+        let artist = track.artists.map { $0.name }.filter { !$0.isEmpty }.joined(separator: ", ")
+        let platform = MusicCoreSite(code: file.platform)?.name ?? file.platform
+        let quality = AudioQuality(rawValue: descriptor.identity.quality)?.displayName ?? descriptor.identity.quality
+        let pattern = UserDefaults.standard.string(forKey: MusicCoreNaming.key) ?? MusicCoreNaming.standard
+        let name = MusicCoreNaming.name(pattern, title: track.name, artist: artist, album: track.album.name,
+                                         platform: platform, quality: quality)
+        var cover: Data?
+        var lyrics = ""
+        if embed {
+            // Give concurrent display-data fetches a bounded head start.
+            for _ in 0..<20 {
+                if displayWorkers[job.id] == nil { break }
+                guard current(job) else { throw CancellationError() }
+                try await Task.sleep(nanoseconds: 100_000_000)
+            }
+            if let path = track.album.picUrl, let url = URL(string: path) {
+                cover = await metadata.artwork(url: url, scope: scope)
+            }
+            if let text = await metadata.lyrics(trackID: track.id, scope: scope)?.response?.lrc?.lyric,
+               text.utf8.count <= 512 * 1024 { lyrics = text }
+        }
+        guard current(job) else { throw CancellationError() }
+        let fields = MusicCoreTags(title: track.name, artist: artist, album: track.album.name, lyrics: lyrics)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let output = try await MusicCoreFinisher.shared.prepare(input, descriptor: descriptor, folder: dir,
+                                                               tags: fields, artwork: cover, embed: embed)
+        guard current(job) else { throw CancellationError() }
+        var saved = output.descriptor
+        var tagged = output.tagged
+        do {
+            try await store.importDownload(at: output.url, descriptor: saved, name: name)
+        } catch {
+            guard output.tagged, current(job), !(error is CancellationError) else { throw error }
+            // The original is retained until the tagged copy decodes completely.
+            try await store.importDownload(at: input, descriptor: descriptor, name: name)
+            saved = descriptor
+            tagged = false
+        }
+        if current(job), let j = index(job.id) {
+            catalog.jobs[j].musicCoreSpecs = output.specs?.summary
+            catalog.jobs[j].musicCoreTagged = tagged
+        }
+        return saved
+    }
+
+    private func receiveMusicCore(_ job:''')
+replace("Features/Pages/DownloadedMusicView.swift", "        if let job, job.status == .complete {", """        if let job, job.status == .complete {
+            #if os(iOS)
+            if let specs = job.musicCoreSpecs {
+                Menu("下载文件信息") {
+                    Text(specs)
+                    Text(job.musicCoreTagged == true ? "已写入标签" : "保留原文件")
+                }
+            }
+            #endif""")

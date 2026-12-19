@@ -292,6 +292,8 @@ final class MusicCoreSettingsSession: ObservableObject {
 }
 
 struct MusicCoreSettings: View {
+    @AppStorage(MusicCoreNaming.key) private var pattern = MusicCoreNaming.standard
+    @AppStorage("musiccore.embedTags") private var embedTags = true
     @ObservedObject var session: MusicCoreSettingsSession
     @ObservedObject private var accounts = MusicCoreAccounts.shared
     @Environment(\.dismiss) private var dismiss
@@ -316,6 +318,20 @@ struct MusicCoreSettings: View {
                     MusicCoreQRView(login: login, running: session.running) { session.begin(login.site) }
                 } else {
                     Form {
+                        Section {
+                            Toggle("自动写入歌曲标签", isOn: $embedTags)
+                            TextField("文件名模板", text: $pattern)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                            Text(MusicCoreNaming.name(pattern, title: "Type 1", artist: "Astrix", album: "Type 1",
+                                                      platform: "酷狗音乐", quality: "无损") + ".flac")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Button("恢复默认命名") { pattern = MusicCoreNaming.standard }
+                        } header: {
+                            Text("下载文件")
+                        } footer: {
+                            Text("模板需含 {歌名}，可用 {歌手}、{专辑}、{平台}、{音质}。仅影响新下载。MP3、FLAC、M4A 可写入歌曲信息及可用的封面和歌词。")
+                        }
                         Section {
                             ForEach(MusicCoreSite.allCases) { site in platform(site) }
                         } footer: {
