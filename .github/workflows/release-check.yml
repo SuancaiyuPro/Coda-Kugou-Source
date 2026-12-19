@@ -1,0 +1,75 @@
+name: MusicCore release checks
+on:
+  push:
+    branches: [ios-coda-native-custom-source]
+    paths: ['release/**', '.github/workflows/release-check.yml']
+  workflow_dispatch:
+    inputs:
+      build_run:
+        description: Successful Coda iOS workflow run ID
+        type: string
+        required: true
+      draft:
+        description: Device and license checks completed. Create a draft only.
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    if: github.ref == 'refs/heads/ios-coda-native-custom-source'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 release/history.py
+      - name: Verify build and prepare unsigned candidate
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.build_run }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          meta=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID")
+          sha=$(jq -er 'select(.conclusion=="success" and .event=="push" and .head_branch=="ios-coda-native-custom-source" and .path==".github/workflows/coda-native-source.yml") | .head_sha' <<<"$meta")
+          git merge-base --is-ancestor "$sha" HEAD
+          git diff --exit-code --quiet "$sha" HEAD -- coda-native .github/workflows/coda-native-source.yml
+          gh run download "$RUN_ID" -n Coda-MusicCore-Device -D input
+          gh run download "$RUN_ID" -n Coda-MusicCore-Checks -D checks
+          cp checks/diagnostics.txt input/
+          python3 release/check.py input "$sha"
+          echo "$sha" > candidate/revision
+      - uses: actions/upload-artifact@v6
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: verified-candidate
+          path: candidate/
+          if-no-files-found: error
+  draft:
+    needs: audit
+    if: github.event_name == 'workflow_dispatch' && inputs.draft
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          name: verified-candidate
+          path: candidate
+      - working-directory: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha=$(cat revision)
+          tag=$(cat version)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ && "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          sha256sum -c SHA256SUMS
+          gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" | jq -e --arg ref "refs/tags/$tag" 'all(.[]; .ref != $ref)'
+          gh release create "$tag" *.ipa SHA256SUMS --repo "$GITHUB_REPOSITORY" --draft --target "$sha" --title "Coda MusicCore $tag" --notes "Unsigned arm64 IPA. Build source and scripts https://github.com/$GITHUB_REPOSITORY/tree/$sha"
