@@ -27,6 +27,7 @@ struct MCExperienceSection: View {
     @AppStorage("mc.strength") private var strength = 25.0
     @AppStorage("mc.duration") private var duration = 2.0
     @AppStorage("mc.density") private var density = 20.0
+    @AppStorage("mc.coverStyle") private var coverStyle = 1
     @AppStorage("mc.feather") private var feather = 100.0
     var body: some View {
         Section {
@@ -36,6 +37,11 @@ struct MCExperienceSection: View {
             Toggle("节能动画", isOn: $save)
             Toggle("切歌时显示水波纹", isOn: $ripple)
             if ripple {
+                Picker("水波纹风格", selection: $coverStyle) {
+                    Text("轻柔涟漪").tag(0)
+                    Text("真实水滴").tag(1)
+                    Text("液态玻璃").tag(2)
+                }.pickerStyle(.menu)
                 DisclosureGroup("水波纹参数") {
                     control("强度", $strength, 5...60)
                     control("时长（秒）", $duration, 0.6...4)
@@ -46,6 +52,7 @@ struct MCExperienceSection: View {
                         duration = 2
                         density = 20
                         feather = 100
+                        coverStyle = 1
                     }
                 }
             }
@@ -72,6 +79,7 @@ struct MCRippleLayer: View {
     @AppStorage("mc.strength") private var strength = 25.0
     @AppStorage("mc.duration") private var duration = 2.0
     @AppStorage("mc.density") private var density = 20.0
+    @AppStorage("mc.coverStyle") private var coverStyle = 1
     @AppStorage("mc.feather") private var feather = 100.0
     private struct Request: Equatable {
         let url: URL?
@@ -120,7 +128,7 @@ struct MCRippleLayer: View {
                 let seconds = min(max(duration, 0.6), 4.0)
                 let effect = RippleCoverTransition(fromImage: old, toImage: image,
                     sourceKey: nil, toTrackID: trackID, tuning: .init(rippleDuration: seconds,
-                    rippleAmplitude: strength, rippleFrequency: density, revealFeather: CGFloat(feather)))
+                    rippleAmplitude: strength, rippleFrequency: density, revealFeather: CGFloat(feather), coverStyle: Float(coverStyle)))
                 transition = effect
                 do { try await Task.sleep(nanoseconds: UInt64((seconds + 0.15) * 1e9)) }
                 catch { return }
