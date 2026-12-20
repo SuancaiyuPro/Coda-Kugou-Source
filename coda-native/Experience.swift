@@ -21,6 +21,7 @@ final class MCCollectionOptions: ObservableObject {
 import UIKit
 
 struct MCExperienceSection: View {
+    @State private var previewOpen = false
     @AppStorage("mc.collapse") private var collapse = true
     @AppStorage("mc.lowPower") private var save = false
     @AppStorage("mc.ripple") private var ripple = true
@@ -42,6 +43,20 @@ struct MCExperienceSection: View {
                     Text("真实水滴").tag(1)
                     Text("液态玻璃").tag(2)
                 }.pickerStyle(.menu)
+                Button { previewOpen = true } label: {
+                    Label("预览并调节", systemImage: "play.rectangle")
+                }
+                .disabled(save)
+                .sheet(isPresented: $previewOpen) {
+                    MCCoverStudio(style: coverStyle, strength: strength, duration: duration,
+                                  density: density, feather: feather) { mode, gain, time, count, softness in
+                        coverStyle = mode
+                        strength = gain
+                        duration = time
+                        density = count
+                        feather = softness
+                    }
+                }
                 DisclosureGroup("水波纹参数") {
                     control("强度", $strength, 5...60)
                     control("时长（秒）", $duration, 0.6...4)
@@ -64,6 +79,155 @@ struct MCExperienceSection: View {
         VStack {
             LabeledContent(name, value: String(format: "%.1f", value.wrappedValue))
             Slider(value: value, in: range).accessibilityLabel(Text(name))
+        }
+    }
+}
+
+
+private struct MCCoverStudio: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.scenePhase) private var scene
+    @State var style: Int
+    @State var strength: Double
+    @State var duration: Double
+    @State var density: Double
+    @State var feather: Double
+    let apply: (Int, Double, Double, Double, Double) -> Void
+    @State private var night = false
+    @State private var effect: RippleCoverTransition?
+    @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+
+    init(style: Int, strength: Double, duration: Double, density: Double, feather: Double,
+         apply: @escaping (Int, Double, Double, Double, Double) -> Void) {
+        _style = State(initialValue: style)
+        _strength = State(initialValue: strength)
+        _duration = State(initialValue: duration)
+        _density = State(initialValue: density)
+        _feather = State(initialValue: feather)
+        self.apply = apply
+    }
+
+    private var available: Bool { !reduced && !lowPower && scene == .active }
+
+    @MainActor private func replay() {
+        guard available else { return }
+        let covers = Self.covers
+        effect = RippleCoverTransition(fromImage: covers[night ? 1 : 0],
+            toImage: covers[night ? 0 : 1], sourceKey: nil, toTrackID: night ? 0 : 1,
+            tuning: .init(rippleDuration: duration, rippleAmplitude: strength,
+                          rippleFrequency: density, revealFeather: CGFloat(feather),
+                          coverStyle: Float(style)))
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    Button(action: replay) {
+                        Image(uiImage: Self.covers[night ? 1 : 0]).resizable()
+                            .aspectRatio(1, contentMode: .fit)
+                            .overlay {
+                                if let effect, available {
+                                    RippleCoverTransitionView(transition: effect)
+                                        .id(effect.id).allowsHitTesting(false)
+                                }
+                            }
+                            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                            .shadow(color: .black.opacity(0.18), radius: 10, y: 6)
+                    }
+                    .buttonStyle(.plain).frame(maxWidth: 248)
+                    .disabled(!available).accessibilityLabel("重播封面转场")
+                    Text(available ? "轻点封面重播 · 不影响当前播放" : "减少动态效果或低电量模式已暂停预览")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Picker("风格", selection: $style) {
+                        Text("轻柔涟漪").tag(0)
+                        Text("真实水滴").tag(1)
+                        Text("液态玻璃").tag(2)
+                    }.pickerStyle(.segmented).onChange(of: style) { _ in replay() }
+                    slider("强度", $strength, 5...60)
+                    slider("时长（秒）", $duration, 0.6...4)
+                    slider("密度", $density, 5...45)
+                    slider("柔和度", $feather, 20...240)
+                }.padding()
+            }
+            .navigationTitle("封面动效预览").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("应用") {
+                        apply(style, strength, duration, density, feather)
+                        dismiss()
+                    }
+                }
+            }
+        }
+        .onAppear { replay() }
+        .onChange(of: available) { active in if !active { effect = nil } }
+        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
+            lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        }
+        .task(id: effect?.id) {
+            guard let current = effect else { return }
+            do { try await Task.sleep(nanoseconds: UInt64((current.tuning.rippleDuration + 0.15) * 1e9)) }
+            catch { return }
+            guard !Task.isCancelled, current.id == effect?.id else { return }
+            night = current.toTrackID == 1
+            effect = nil
+        }
+    }
+
+    private func slider(_ title: String, _ value: Binding<Double>, _ range: ClosedRange<Double>) -> some View {
+        VStack(spacing: 2) {
+            LabeledContent(title, value: String(format: "%.1f", value.wrappedValue))
+                .font(.subheadline.monospacedDigit())
+            Slider(value: value, in: range, onEditingChanged: { dragging in
+                if !dragging { replay() }
+            }).accessibilityLabel(Text(title))
+        }
+    }
+
+    @MainActor private static let covers: [UIImage] = [false, true].map { moon in
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: CGSize(width: 640, height: 640), format: format).image { ctx in
+            let c = ctx.cgContext
+            func ink(_ rgb: Int) -> UIColor {
+                UIColor(red: CGFloat(rgb >> 16) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
+                        blue: CGFloat(rgb & 255) / 255, alpha: 1)
+            }
+            let palette = moon ? [0x101231,0x5649AC,0x77EEE7] : [0xB82457,0xFF785A,0xFFDE91]
+            let colors = palette.map { ink($0).cgColor } as CFArray
+            if let sky = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: nil) {
+                c.drawLinearGradient(sky, start: .zero, end: CGPoint(x: 0, y: 420), options: .drawsAfterEndLocation)
+            }
+            let x: CGFloat = moon ? 410 : 246
+            c.setFillColor(ink(moon ? 0xE5FFFE : 0xFFE7AA).cgColor)
+            c.fillEllipse(in: CGRect(x: x-115, y: moon ? 131 : 212, width: 230, height: 230))
+            for row in 0..<48 {
+                let y = CGFloat(338 + row * 7)
+                let offset = CGFloat(row) * 0.22 + (moon ? 1 : 4)
+                c.beginPath()
+                for k in stride(from: 0, through: 640, by: 4) {
+                    let u = CGFloat(k)
+                    let v = y + 30 * sin(u/103 + offset) + 9 * sin(u/39 - offset)
+                    if k == 0 { c.move(to: CGPoint(x: u,y: v)) }
+                    else { c.addLine(to: CGPoint(x: u,y: v)) }
+                }
+                c.addLine(to: CGPoint(x: 640,y: 760))
+                c.addLine(to: CGPoint(x: 0,y: 760))
+                c.closePath()
+                c.setFillColor(ink(moon ? 0x111B46 : 0x581E40).cgColor)
+                c.setStrokeColor(ink(palette[2]).withAlphaComponent(0.75).cgColor)
+                c.setLineWidth(1.6)
+                c.drawPath(using: .fillStroke)
+            }
+            let title = moon ? "NOCTURNE" : "DAYBREAK"
+            (title as NSString).draw(at: CGPoint(x: 40,y: 38), withAttributes: [
+                .font: UIFont.systemFont(ofSize: 30, weight: .bold), .kern: 7, .foregroundColor: UIColor.white])
         }
     }
 }
