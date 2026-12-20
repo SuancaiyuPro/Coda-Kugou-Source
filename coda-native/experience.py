@@ -46,15 +46,33 @@ p=src/port(player,'RippleCoverTransition')
 s=p.read_text()
 i=s.index('    @MainActor\n    static func fromSettings')
 p.write_text(s[:i]+s[s.index('\n}',i):])
-# Crossfade both distorted textures on the same clock as the center ripple.
+# Move the reveal and refraction together. Both endpoints are undistorted.
 ripple = player+'/RippleCoverTransition.swift'
-edit(ripple, 'min(0.45, rippleDuration)', 'min(0.65, rippleDuration)')
-edit(ripple, '''float radius = progress * u.maxRadius;
+edit(ripple, 'min(0.45, rippleDuration)', 'rippleDuration')
+edit(ripple, '''float safeSpeed = max(fabs(u.speed), 0.0001);
+        float delay = distance / safeSpeed;
+        float t = max(0.0, u.time - delay);
+        float rippleAmount = u.amplitude * sin(u.frequency * t) * exp(-u.decay * t);
+        float2 direction = distance > 0.0001 ? (delta / distance) : float2(0.0);
+        float2 samplePosition = position + rippleAmount * direction;
+        float2 sampleUV = samplePosition / u.size;
+        float safeDuration = max(u.revealDuration, 0.0001);
+        float progress = clamp(u.time / safeDuration, 0.0, 1.0);
+        float radius = progress * u.maxRadius;
         float d = distance;
-        float alpha = smoothstep(radius + u.feather, radius - u.feather, d);''',
-     '''float radial = saturate(distance / max(u.maxRadius, 1.0));
-        float phase = progress + (0.5 - radial) * 0.6 * progress * (1.0 - progress);
-        float alpha = smoothstep(0.0, 1.0, phase);''')
+        float alpha = smoothstep(radius + u.feather, radius - u.feather, d);''', '''float progress = saturate(u.time / max(u.revealDuration, 0.001));
+        float farthest = max(u.maxRadius - u.feather, 1.0);
+        float edge = clamp(u.feather * 0.12, 2.0, farthest * 0.16 + 2.0);
+        float radius = mix(-edge, farthest + edge, progress * (1.35 - 0.35 * progress));
+        float behind = radius - distance;
+        float alpha = smoothstep(-edge, edge, behind);
+        float phase = max(behind, 0.0) / farthest;
+        float wave = sin(u.frequency * phase) * exp(-u.decay * 2.2 * phase);
+        float settle = 1.0 - smoothstep(0.72, 1.0, progress);
+        float rippleAmount = u.amplitude * 0.48 * wave * settle;
+        float2 direction = delta / max(distance, 1.0);
+        float2 sampleUV = (position + direction * rippleAmount) / u.size;''')
+edit(ripple, '0.3 * (rippleAmount / safeAmplitude)', '0.14 * (rippleAmount / safeAmplitude)')
 edit(player+'/KaraokeLyricLine.swift','CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)','DisplayRefreshPolicy.currentCadence(for: .interactive).frameRateRange',2)
 edit('Features/LiquidGlassTabBarMotion.swift','max(60, min(120, UIScreen.main.maximumFramesPerSecond))','DisplayRefreshPolicy.currentCadence(for: .interactive).preferredFPS')
 window='Features/IOSMainWindow.swift'
@@ -63,9 +81,9 @@ edit(window,'public struct IOSMainWindow: View {',r'''public struct IOSMainWindo
     @Environment(\.accessibilityReduceMotion) private var mcReduce''')
 edit(window,'.tabBarMinimizeBehavior(.never)','.tabBarMinimizeBehavior(mcCollapse && !mcReduce ? .onScrollDown : .never)')
 art=player+'/NowPlayingPortraitArtwork.swift'
-edit(art,'let isPlaying: Bool','let isPlaying: Bool\n    var trackID: Int? = nil')
-edit(art,'.clipShape(RoundedRectangle','.overlay { MCRippleLayer(image: image, trackID: trackID) }\n            .clipShape(RoundedRectangle')
-edit(player+'/NowPlayingView.swift','isArtworkPage: expanded, isPlaying: player.isPlaying)','isArtworkPage: expanded, isPlaying: player.isPlaying, trackID: player.currentTrack?.id)')
+edit(art,'let isPlaying: Bool','let isPlaying: Bool\n    var trackID: Int? = nil\n    var artworkURL: URL? = nil')
+edit(art,'.clipShape(RoundedRectangle','.overlay { MCRippleLayer(image: image, trackID: trackID, url: artworkURL) }\n            .clipShape(RoundedRectangle')
+edit(player+'/NowPlayingView.swift','isArtworkPage: expanded, isPlaying: player.isPlaying)','isArtworkPage: expanded, isPlaying: player.isPlaying, trackID: player.currentTrack?.id, artworkURL: currentArtworkURL)')
 m=port('Core/Storage','MergedCollectionStore')
 p=src/m
 s=p.read_text().replace('SettingsManager.shared','MCCollectionOptions.shared').replace('.dropFirst()', '.dropFirst().receive(on: DispatchQueue.main)')

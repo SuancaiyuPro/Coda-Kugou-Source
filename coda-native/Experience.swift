@@ -64,6 +64,7 @@ struct MCExperienceSection: View {
 struct MCRippleLayer: View {
     let image: UIImage?
     let trackID: Int?
+    let url: URL?
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.scenePhase) private var scene
     @AppStorage("mc.ripple") private var enabled = true
@@ -72,31 +73,62 @@ struct MCRippleLayer: View {
     @AppStorage("mc.duration") private var duration = 2.0
     @AppStorage("mc.density") private var density = 20.0
     @AppStorage("mc.feather") private var feather = 100.0
+    private struct Request: Equatable {
+        let url: URL?
+        let track: Int?
+        let imageID: ObjectIdentifier?
+        let animated: Bool
+    }
     @State private var previous: UIImage?
-    @State private var previousID: Int?
+    @State private var previousURL: URL?
     @State private var transition: RippleCoverTransition?
     var body: some View {
+        let animate = enabled && !save && !reduced && scene == .active
+            && !ProcessInfo.processInfo.isLowPowerModeEnabled
+        let request = Request(url: url, track: trackID,
+                              imageID: image.map { ObjectIdentifier($0) }, animated: animate)
         ZStack {
-            if let transition, enabled, !save, !reduced, scene == .active {
-                RippleCoverTransitionView(transition: transition)
+            if animate, url != nil, let previous, previousURL != url {
+                GeometryReader { proxy in
+                    Image(uiImage: previous).resizable().scaledToFill()
+                        .frame(width: proxy.size.width, height: proxy.size.height).clipped()
+                }
+                if let transition, transition.toImage === image, transition.toTrackID == trackID {
+                    RippleCoverTransitionView(transition: transition).id(transition.id)
+                }
             }
         }
+        .transaction { $0.animation = nil }
         .allowsHitTesting(false).accessibilityHidden(true)
-        .onAppear { previous = image; previousID = trackID }
-        .onChange(of: trackID) { _ in transition = nil }
-        .onChange(of: image.map { ObjectIdentifier($0) }) { _ in
-            guard let image, let trackID else { return }
-            defer { previous = image; previousID = trackID }
-            guard let previous, previousID != trackID, enabled, !save, !reduced,
-                  scene == .active, !ProcessInfo.processInfo.isLowPowerModeEnabled else { return }
-            transition = RippleCoverTransition(fromImage: previous, toImage: image,
-                sourceKey: nil, toTrackID: trackID, tuning: .init(rippleDuration: duration,
-                rippleAmplitude: strength, rippleFrequency: density, revealFeather: CGFloat(feather)))
-        }
-        .task(id: transition?.id) {
-            guard let current = transition else { return }
-            try? await Task.sleep(nanoseconds: UInt64((current.tuning.rippleDuration + 0.3) * 1e9))
-            if !Task.isCancelled, transition?.id == current.id { transition = nil }
+        .task(id: request) {
+            guard !Task.isCancelled else { return }
+            transition = nil
+            guard let url, let trackID else {
+                previous = image
+                previousURL = self.url
+                return
+            }
+            guard let image else {
+                // Never leave an obsolete cover in place on a failed download.
+                do { try await Task.sleep(nanoseconds: 1_500_000_000) } catch { return }
+                guard !Task.isCancelled else { return }
+                previous = nil
+                previousURL = nil
+                return
+            }
+            if animate, let old = previous, previousURL != url, old !== image {
+                let seconds = min(max(duration, 0.6), 4.0)
+                let effect = RippleCoverTransition(fromImage: old, toImage: image,
+                    sourceKey: nil, toTrackID: trackID, tuning: .init(rippleDuration: seconds,
+                    rippleAmplitude: strength, rippleFrequency: density, revealFeather: CGFloat(feather)))
+                transition = effect
+                do { try await Task.sleep(nanoseconds: UInt64((seconds + 0.15) * 1e9)) }
+                catch { return }
+                guard !Task.isCancelled, transition?.id == effect.id else { return }
+            }
+            previous = image
+            previousURL = url
+            transition = nil
         }
     }
 }
