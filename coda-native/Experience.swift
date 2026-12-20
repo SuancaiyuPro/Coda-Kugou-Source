@@ -24,7 +24,6 @@ struct MCExperienceSection: View {
     @AppStorage("mc.collapse") private var collapse = true
     @AppStorage("mc.lowPower") private var save = false
     @AppStorage("mc.ripple") private var ripple = true
-    @AppStorage("mc.coverFade") private var coverFade = true
     @AppStorage("mc.strength") private var strength = 25.0
     @AppStorage("mc.duration") private var duration = 2.0
     @AppStorage("mc.density") private var density = 20.0
@@ -35,7 +34,6 @@ struct MCExperienceSection: View {
                 Toggle("向下滚动时收起底栏", isOn: $collapse)
             }
             Toggle("节能动画", isOn: $save)
-            Toggle("封面交叉淡化", isOn: $coverFade)
             Toggle("切歌时显示水波纹", isOn: $ripple)
             if ripple {
                 DisclosureGroup("水波纹参数") {
@@ -52,7 +50,7 @@ struct MCExperienceSection: View {
                 }
             }
         } header: { Text("播放动效") } footer: {
-            Text("帧率随屏幕和设备状态调整。节能动画、低电量模式或减少动态效果会暂停这两种封面动效。")
+            Text("帧率随屏幕和设备状态调整。节能动画和系统减少动态效果会关闭水波纹。")
         }
     }
     private func control(_ name: String, _ value: Binding<Double>, _ range: ClosedRange<Double>) -> some View {
@@ -70,7 +68,6 @@ struct MCRippleLayer: View {
     @Environment(\.scenePhase) private var scene
     @AppStorage("mc.ripple") private var enabled = true
     @AppStorage("mc.lowPower") private var save = false
-    @AppStorage("mc.coverFade") private var coverFade = true
     @AppStorage("mc.strength") private var strength = 25.0
     @AppStorage("mc.duration") private var duration = 2.0
     @AppStorage("mc.density") private var density = 20.0
@@ -80,24 +77,21 @@ struct MCRippleLayer: View {
     @State private var transition: RippleCoverTransition?
     var body: some View {
         ZStack {
-            if let transition, (enabled || coverFade), !save, !reduced, scene == .active {
+            if let transition, enabled, !save, !reduced, scene == .active {
                 RippleCoverTransitionView(transition: transition)
             }
         }
         .allowsHitTesting(false).accessibilityHidden(true)
         .onAppear { previous = image; previousID = trackID }
-        .onChange(of: coverFade) { _ in transition = nil }
-        .onChange(of: enabled) { _ in transition = nil }
         .onChange(of: trackID) { _ in transition = nil }
         .onChange(of: image.map { ObjectIdentifier($0) }) { _ in
-            transition = nil
             guard let image, let trackID else { return }
             defer { previous = image; previousID = trackID }
-            guard let previous, previousID != trackID, (enabled || coverFade), !save, !reduced,
+            guard let previous, previousID != trackID, enabled, !save, !reduced,
                   scene == .active, !ProcessInfo.processInfo.isLowPowerModeEnabled else { return }
-            transition = RippleCoverTransition(fromImage: coverFade ? previous : image, toImage: image,
-                sourceKey: nil, toTrackID: trackID, tuning: .init(rippleDuration: enabled ? duration : 0.65,
-                rippleAmplitude: enabled ? strength : 0, rippleFrequency: density, revealFeather: CGFloat(feather)))
+            transition = RippleCoverTransition(fromImage: previous, toImage: image,
+                sourceKey: nil, toTrackID: trackID, tuning: .init(rippleDuration: duration,
+                rippleAmplitude: strength, rippleFrequency: density, revealFeather: CGFloat(feather)))
         }
         .task(id: transition?.id) {
             guard let current = transition else { return }
