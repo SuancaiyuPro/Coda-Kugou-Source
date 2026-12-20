@@ -46,6 +46,15 @@ p=src/port(player,'RippleCoverTransition')
 s=p.read_text()
 i=s.index('    @MainActor\n    static func fromSettings')
 p.write_text(s[:i]+s[s.index('\n}',i):])
+# Crossfade both distorted textures on the same clock as the center ripple.
+ripple = player+'/RippleCoverTransition.swift'
+edit(ripple, 'min(0.45, rippleDuration)', 'min(0.65, rippleDuration)')
+edit(ripple, '''float radius = progress * u.maxRadius;
+        float d = distance;
+        float alpha = smoothstep(radius + u.feather, radius - u.feather, d);''',
+     '''float radial = saturate(distance / max(u.maxRadius, 1.0));
+        float phase = progress + (0.5 - radial) * 0.6 * progress * (1.0 - progress);
+        float alpha = smoothstep(0.0, 1.0, phase);''')
 edit(player+'/KaraokeLyricLine.swift','CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)','DisplayRefreshPolicy.currentCadence(for: .interactive).frameRateRange',2)
 edit('Features/LiquidGlassTabBarMotion.swift','max(60, min(120, UIScreen.main.maximumFramesPerSecond))','DisplayRefreshPolicy.currentCadence(for: .interactive).preferredFPS')
 window='Features/IOSMainWindow.swift'
