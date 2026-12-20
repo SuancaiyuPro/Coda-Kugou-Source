@@ -46,7 +46,8 @@ replace_once("""        float radius = mix(-edge, farthest + edge, progress * (1
         } else if (glass) {
             float rim = (behind - edge * 0.25) / (0.37 * wavelength);
             lens = exp(-rim * rim) * smoothstep(0.0, 0.09, progress)
-                 * smoothstep(0.0, 0.35 * wavelength, distance);
+                 * smoothstep(0.0, 0.35 * wavelength, distance)
+                 * (1.0 - smoothstep(0.70, 1.0, progress));
             rippleAmount = 0.65 * rippleAmount
                          + min(2.0 * u.amplitude, 0.85 * wavelength) * lens * tanh(2.5 * rim);
         }
