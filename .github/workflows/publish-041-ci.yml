@@ -1,0 +1,51 @@
+name: Publish verified 0.4.1 CI prerelease
+on:
+  push:
+    branches: [refactor/coda-modular]
+    paths: [.github/workflows/publish-041-ci.yml]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'SuancaiyuPro/Coda-Kugou-Source' && github.event.before == '394493fc074e7733e59f397388a289f6dc17acf8'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: 394493fc074e7733e59f397388a289f6dc17acf8
+          persist-credentials: false
+      - name: Check immutable build and publish as prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha=394493fc074e7733e59f397388a289f6dc17acf8
+          tag=v0.4.1-ci
+          file=Coda-MusicCore-0.4.1-unsigned.ipa
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/50561980486" | jq -e --arg sha "$sha" '.head_sha==$sha and .conclusion=="success"'
+          gh run download 50561980486 -n Coda-MusicCore-Device -D input
+          gh run download 50561980486 -n Coda-MusicCore-Checks -D checks
+          cp checks/diagnostics.txt input/
+          python3 release/check.py input "$sha"
+          gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" | jq -e --arg ref "refs/tags/$tag" 'all(.[]; .ref != $ref)'
+          cat > notes.md <<'END'
+          **CI 测试版 · Build 50** · iOS / iPadOS 16.0+ · arm64 真机
+
+          下载未签名 IPA 后需自行签名。SHA256SUMS 用于核对签名前的原文件。
+
+          播放动效新增「封面交叉淡化」开关，可与水波纹独立使用。封面变化时清理旧动画层，回跳问题待真机复测。
+
+          [对应源码和构建脚本](https://github.com/SuancaiyuPro/Coda-Kugou-Source/tree/394493fc074e7733e59f397388a289f6dc17acf8) · [构建记录](https://github.com/SuancaiyuPro/Coda-Kugou-Source/actions/runs/50561980486)
+
+          基于 Coda 和 MusicBot-Go 修改。许可和第三方声明见应用内 LICENSE、ThirdPartyNotices 及以下补充说明。
+          END
+          for source in golang/go/go1.26.0 google/uuid/v1.6.0 klauspost/compress/v1.20.1; do
+            printf '\n<details><summary>%s</summary>\n\n~~~text\n' "$source" >> notes.md
+            curl -fsSL --retry 2 "https://raw.githubusercontent.com/$source/LICENSE" >> notes.md
+            printf '\n~~~\n</details>\n' >> notes.md
+          done
+          gh release create "$tag" "candidate/$file" candidate/SHA256SUMS --target "$sha" --prerelease --latest=false --title 'Coda MusicCore 0.4.1 CI' --notes-file notes.md
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" | jq -e --arg file "$file" 'select(.prerelease and (.draft|not) and ([.assets[].name]|sort)==([$file,"SHA256SUMS"]|sort)) | .html_url, .assets[].browser_download_url'
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" | jq -e --arg sha "$sha" '.object.sha==$sha'
